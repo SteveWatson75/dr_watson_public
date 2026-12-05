@@ -44,6 +44,7 @@ export function eligibility(candidate: Candidate, models: GoModel[], now = new D
   const reasons: string[] = [];
   const provider = candidateProvider(candidate.id) ?? "opencode";
   const age = now.getTime() - Date.parse(candidateCatalogue.checkedAt);
+  if (age < 0) reasons.push("privacy evidence needs refresh");
   if (age > 30 * 86400_000) reasons.push("privacy evidence needs refresh");
   if (privacyApprovalExpired(candidate, now)) reasons.push("privacy agreement expired");
   if (candidate.training !== "not-used") reasons.push("training prohibited or unknown");

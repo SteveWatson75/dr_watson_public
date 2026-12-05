@@ -91,6 +91,19 @@ export class MemoryStore {
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
       );
     `);
+    this.migrateModelUsageActualModel();
+  }
+
+  private migrateModelUsageActualModel(): void {
+    // Check if actual_model column exists; if not, add it.
+    // This migration is idempotent and safe for fresh databases (column already exists).
+    const columns = this.db
+      .prepare("PRAGMA table_info(model_usage)")
+      .all() as Array<{ name: string }>;
+    const hasActualModel = columns.some((c) => c.name === "actual_model");
+    if (!hasActualModel) {
+      this.db.exec("ALTER TABLE model_usage ADD COLUMN actual_model TEXT");
+    }
   }
 
   createSession(project?: string): number {

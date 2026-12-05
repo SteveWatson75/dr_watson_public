@@ -12,7 +12,9 @@ const snapshot = JSON.parse(
   ),
 );
 const models = normalizeGoModels(snapshot.raw as GoCatalogueRaw);
-const checkedAt = new Date(snapshot.checkedAt);
+// Use the current candidate catalogue's checkedAt for privacy evidence freshness.
+// The discovery snapshot is from 2026-11-16 for tool support verification.
+const checkedAt = new Date(candidateCatalogue.checkedAt);
 
 // Round 2 only evaluated OpenCode Go candidates. Filter to those.
 const round2Candidates = candidateCatalogue.candidates.filter((c) => c.provider === "opencode");
@@ -20,9 +22,17 @@ const round2Candidates = candidateCatalogue.candidates.filter((c) => c.provider 
 describe("round 2 coverage against refreshed discovery", () => {
   it("keeps every reviewed non-training candidate discoverable with tool support", () => {
     for (const candidate of round2Candidates.filter(
-      (c) => c.training === "not-used" && !c.blocked && c.retentionDays !== null,
+      (c) => c.training === "not-used" && !c.blocked && c.retentionDays !== null && !c.privacyValidThrough,
     )) {
       expect(eligibility(candidate, models, checkedAt), candidate.id).toEqual([]);
+    }
+    // Candidates with privacyValidThrough (e.g., DeepSeek) are separately verified for expiry.
+    for (const candidate of round2Candidates.filter(
+      (c) => c.training === "not-used" && !c.blocked && c.retentionDays !== null && c.privacyValidThrough,
+    )) {
+      const reasons = eligibility(candidate, models, checkedAt);
+      // At current catalogue checkedAt (2026-12-05), DeepSeek's ZDR agreement (valid through 2026-11-30) is expired.
+      expect(reasons).toContain("privacy agreement expired");
     }
   });
 

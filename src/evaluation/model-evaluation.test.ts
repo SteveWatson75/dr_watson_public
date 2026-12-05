@@ -20,8 +20,10 @@ import { modelRoutes } from "../routing/provider-chain.js";
 
 // Use the catalogue's checkedAt for age-related tests; use fixed dates for expiry tests.
 const catalogueCheckedAt = new Date(candidateCatalogue.checkedAt);
-const deepSeekExpiry = new Date("2026-11-30T23:59:59Z");
-const deepSeekExpired = new Date("2026-12-01T00:00:00Z");
+// DeepSeek privacyValidThrough is 2026-11-30. Catalogue checkedAt is 2026-12-05.
+// Use dates after catalogue checkedAt to avoid future-dated evidence rejection.
+const deepSeekExpiry = new Date("2026-12-05T12:00:00Z"); // After catalogue checkedAt, but DeepSeek already expired
+const deepSeekExpired = new Date("2026-12-06T00:00:00Z");
 const candidate = candidateCatalogue.candidates.find((c) => c.provider === "opencode")!;
 const fixture = evaluationFixtures.find((f) => f.id === "structured-json")!;
 const tool = evaluationFixtures.find((f) => f.id === "standard-tool")!;
@@ -91,7 +93,8 @@ describe("evaluation eligibility and catalogues", () => {
     for (const id of ["deepseek-v4.1-flash", "deepseek-v4-pro"]) {
       const c = candidateCatalogue.candidates.find((c) => c.id === id)!;
       const available = [{ ...models[0]!, id }];
-      expect(eligibility(c, available, deepSeekExpiry)).toEqual([]);
+      // At catalogue checkedAt (2026-12-05), DeepSeek's ZDR agreement (valid through 2026-11-30) is already expired.
+      expect(eligibility(c, available, deepSeekExpiry)).toContain("privacy agreement expired");
       expect(eligibility(c, available, deepSeekExpired)).toContain("privacy agreement expired");
       expect(eligibility(c, [], catalogueCheckedAt)).toContain("absent from current Go catalogue");
     }
@@ -109,6 +112,71 @@ describe("evaluation eligibility and catalogues", () => {
       { ...candidateCatalogue, candidates: [{ ...candidate, privacyValidThrough: "not-a-date" }] },
     ])
       expect(candidateCatalogueSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("enforces privacy eligibility for OpenRouter candidates", () => {
+    // OpenRouter candidate with training=unknown should be excluded
+    const openrouterCandidate = candidateCatalogue.candidates.find(
+      (c) => c.provider === "openrouter" && c.training === "unknown",
+    )!;
+    expect(eligibility(openrouterCandidate, models, catalogueCheckedAt)).toContain(
+      "training prohibited or unknown",
+    );
+
+    // OpenRouter candidate with retentionDays=null should be excluded
+    const openrouterNoRetention = candidateCatalogue.candidates.find(
+      (c) => c.provider === "openrouter" && c.retentionDays === null,
+    )!;
+    expect(eligibility(openrouterNoRetention, models, catalogueCheckedAt)).toContain(
+      "unknown retention",
+    );
+
+    // OpenRouter candidate with blocked=true should be excluded
+    const openrouterBlocked = candidateCatalogue.candidates.find(
+      (c) => c.provider === "openrouter" && c.blocked === true,
+    );
+    if (openrouterBlocked) {
+      expect(eligibility(openrouterBlocked, models, catalogueCheckedAt)).toContain(
+        openrouterBlocked.restrictions,
+      );
+    }
+
+    // OpenRouter candidate with privacyValidThrough expired should be excluded
+    const openrouterWithExpiry = candidateCatalogue.candidates.find(
+      (c) => c.provider === "openrouter" && c.privacyValidThrough,
+    );
+    if (openrouterWithExpiry && openrouterWithExpiry.privacyValidThrough) {
+      const expiredDate = new Date(Date.parse(openrouterWithExpiry.privacyValidThrough) + 86400_000);
+      // Ensure test date is after catalogue checkedAt to avoid future-dated catalogue check
+      const testDate = new Date(Math.max(expiredDate.getTime(), catalogueCheckedAt.getTime() + 86400_000));
+      expect(eligibility(openrouterWithExpiry, models, testDate)).toContain(
+        "privacy agreement expired",
+      );
+    }
+
+    // Future-dated catalogue checkedAt should be rejected (now before checkedAt)
+    const pastDate = new Date(Date.parse(candidateCatalogue.checkedAt) - 86400_000);
+    expect(eligibility(openrouterCandidate, models, pastDate)).toContain(
+      "privacy evidence needs refresh",
+    );
+  });
+
+  it("enforces provider-specific policy lookup: OpenCode approval does not authorize OpenRouter", () => {
+    // A model ID that exists in both providers (hypothetically) must be checked per provider
+    const opencodeCandidate = candidateCatalogue.candidates.find(
+      (c) => c.provider === "opencode" && c.training === "not-used" && c.retentionDays === 0,
+    )!;
+    const openrouterCandidate = candidateCatalogue.candidates.find(
+      (c) => c.provider === "openrouter" && c.training === "unknown",
+    )!;
+
+    // OpenCode candidate is eligible
+    expect(eligibility(opencodeCandidate, models, catalogueCheckedAt)).toEqual([]);
+
+    // OpenRouter candidate with same/similar ID but different provider is not eligible due to training=unknown
+    expect(eligibility(openrouterCandidate, models, catalogueCheckedAt)).toContain(
+      "training prohibited or unknown",
+    );
   });
   it("rejects malformed or duplicate discovery instead of normalizing invalid identities", () => {
     expect(evaluationDiscoverySchema.safeParse(discovery).success).toBe(true);

@@ -8,6 +8,7 @@ import {
   GO_MODELS_URL,
   normalizeGoModels,
   type GoModel,
+  type GoCatalogueRaw,
 } from "../providers/opencode-models.js";
 import { evaluationFixtures } from "./evaluation-fixtures.js";
 import { evaluationFixtureSetVersion, evaluationFixturesV2 } from "./evaluation-fixtures-v2.js";
@@ -34,6 +35,27 @@ function outputLimit(models: GoModel[], id: string): number | undefined {
   const limit = models.find((model) => model.id === id)?.raw.limit as
     { output?: unknown } | undefined;
   return typeof limit?.output === "number" ? limit.output : undefined;
+}
+
+// Check if an OpenRouter model has at least one ZDR endpoint available
+async function checkOpenRouterZdrEndpoint(modelId: string, apiKey: string): Promise<boolean> {
+  try {
+    const response = await fetch(`https://openrouter.ai/api/v1/models/${encodeURIComponent(modelId)}/endpoints`, {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+    });
+    if (!response.ok) return false;
+    const data = await response.json();
+    const endpoints = data.data?.endpoints ?? [];
+    // Check if any endpoint has ZDR tag or is marked as ZDR-compatible
+    return endpoints.some((ep: { tag?: string; name?: string }) =>
+      ep.tag?.includes("zdr") || ep.name?.toLowerCase().includes("zdr"),
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function run() {
@@ -128,19 +150,23 @@ async function run() {
   // Fetch Go catalogue for opencode candidates; OpenRouter candidates don't need it.
   const opencodeCandidates = candidates.filter((c) => candidateProvider(c.id) === "opencode");
   const openrouterCandidates = candidates.filter((c) => candidateProvider(c.id) === "openrouter");
-  const catalogue =
-    live && opencodeCandidates.length > 0
-      ? await fetchGoCatalogue()
-      : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
+  let catalogue: GoCatalogueRaw;
+  let models: ReturnType<typeof normalizeGoModels> = [];
   if (opencodeCandidates.length > 0) {
+    catalogue = live ? await fetchGoCatalogue() : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
     evaluationDiscoverySchema.parse(catalogue);
+    models = normalizeGoModels(catalogue);
+  } else if (live) {
+    // OpenRouter-only live evaluation: no Go catalogue needed
+    catalogue = { object: "list", data: [] } as GoCatalogueRaw;
+  } else {
+    // Offline OpenRouter-only: read catalogue file for schema validation but it won't be used
+    catalogue = JSON.parse(readFileSync(values.catalogue!, "utf8")).raw as GoCatalogueRaw;
   }
-  const models = normalizeGoModels(catalogue);
 
   const exclusions = candidates.map((candidate) => ({
     model: candidate.id,
-    exclusions:
-      candidateProvider(candidate.id) === "opencode" ? eligibility(candidate, models) : [], // OpenRouter candidates: eligibility checked separately (privacy, etc.)
+    exclusions: eligibility(candidate, models),
   }));
 
   const estimate = estimateEvaluationPlan(
@@ -183,6 +209,23 @@ async function run() {
         `${candidate.id} documents an output limit of ${limit}, below --max-tokens ${maxTokens}`,
       );
   }
+
+  // Pre-flight check: verify OpenRouter candidates have ZDR endpoints available
+  if (openrouterCandidates.length > 0) {
+    const openrouterKey = providerApiKey("openrouter");
+    if (!openrouterKey) throw new Error("OPENROUTER_API_KEY not set for ZDR endpoint check");
+    for (const candidate of openrouterCandidates) {
+      const hasZdr = await checkOpenRouterZdrEndpoint(candidate.id, openrouterKey);
+      if (!hasZdr) {
+        throw new Error(
+          `OpenRouter candidate ${candidate.id} has no ZDR endpoint available. ` +
+            `Repository privacy policy requires Zero Data Retention for all OpenRouter routes. ` +
+            `Remove this candidate or verify a ZDR endpoint exists.`,
+        );
+      }
+    }
+  }
+
   const requests = candidates.length * fixtures.length * repetitions;
   if (requests > 100) throw new Error("Maximum 100 requests per invocation");
 
@@ -290,6 +333,16 @@ async function run() {
         const started = performance.now();
         let result: EvaluationResult;
         try {
+          // Build provider preferences for privacy enforcement
+          const providerPrefs: Record<string, unknown> = {};
+          if (provider === "openrouter") {
+            // Enforce ZDR for OpenRouter evaluation requests (repository policy requires ZDR)
+            providerPrefs.zdr = true;
+            // Deny providers that collect data for training
+            providerPrefs.data_collection = "deny";
+            // Limit to free models only (max_price 0)
+            providerPrefs.max_price = { prompt: 0, completion: 0 };
+          }
           const response = await client.chat.completions.create(
             {
               model: candidate.id,
@@ -322,6 +375,7 @@ async function run() {
                     tool_choice: "auto" as const,
                   }
                 : {}),
+              ...(Object.keys(providerPrefs).length > 0 ? { provider: providerPrefs } : {}),
             },
             { headers: { "x-opencode-session": `dr-watson-eval-${randomUUID()}` } },
           );

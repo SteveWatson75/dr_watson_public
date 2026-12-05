@@ -433,4 +433,81 @@ describe("guardedModel usage reporting", () => {
       }
     }
   });
+
+  it("extracts actual model from OpenRouter router metadata", async () => {
+    const reports: ModelUsageRecord[] = [];
+    // Simulate an OpenRouter response with router metadata showing a different model was served
+    // Using recursive/flint-v1.1:free which has zero pricing in config
+    const openRouterResponse = {
+      usage: new Usage({ requests: 1, inputTokens: 100, outputTokens: 50, totalTokens: 150 }),
+      output: [
+        {
+          type: "message" as const,
+          role: "assistant" as const,
+          status: "completed" as const,
+          content: [{ type: "output_text" as const, text: "test" }],
+        },
+      ],
+      providerData: {
+        openrouter_metadata: {
+          requested: "recursive/flint-v1.1:free",
+          strategy: "direct",
+          region: "iad",
+          summary: "available=1, selected=Recursive",
+          attempt: 1,
+          is_byok: false,
+          endpoints: {
+            total: 1,
+            available: [
+              { provider: "Recursive", model: "recursive/flint-v1.1:free", selected: true },
+            ],
+          },
+        },
+      },
+    };
+    const factory = vi.fn<ModelFactory>(async () => ({
+      getResponse: vi.fn(async () => openRouterResponse),
+      async *getStreamedResponse() {
+        throw new Error("unused");
+      },
+    }));
+    // Test with only OpenRouter route (no fallback) to isolate the metadata extraction
+    await guardedModel(
+      [{ provider: "openrouter", model: "recursive/flint-v1.1:free" }],
+      ledger,
+      factory,
+      vi.fn(),
+      undefined,
+      undefined,
+      (record) => reports.push(record),
+    ).getResponse(request);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      provider: "openrouter",
+      model: "recursive/flint-v1.1:free",
+      outcome: "used",
+      actualModel: "recursive/flint-v1.1:free",
+    });
+  });
+
+  it("records actualModel as undefined when OpenRouter metadata is absent", async () => {
+    const reports: ModelUsageRecord[] = [];
+    const factory = vi.fn<ModelFactory>(async () => fakeModel(100, 50));
+    await guardedModel(
+      [{ provider: "openrouter", model: "google/gemma-4-31b-it:free" }],
+      ledger,
+      factory,
+      vi.fn(),
+      undefined,
+      undefined,
+      (record) => reports.push(record),
+    ).getResponse(request);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      provider: "openrouter",
+      model: "google/gemma-4-31b-it:free",
+      outcome: "used",
+      actualModel: undefined, // No openrouter_metadata in mocked response
+    });
+  });
 });

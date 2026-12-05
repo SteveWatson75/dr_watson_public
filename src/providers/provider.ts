@@ -40,9 +40,14 @@ const goCooldowns = new Map<string, number>();
 const GO_COOLDOWN_MS = 5 * 60 * 60 * 1000;
 
 function goHeaders(provider: LlmProvider) {
-  return provider === "opencode"
+  const base = provider === "opencode"
     ? { "User-Agent": "dr-watson/0.1.0", "x-opencode-session": goSession }
-    : undefined;
+    : { "User-Agent": "dr-watson/0.1.0" };
+  // Enable OpenRouter router metadata to capture actual model served
+  if (provider === "openrouter") {
+    return { ...base, "X-OpenRouter-Metadata": "enabled" };
+  }
+  return base;
 }
 
 // Anthropic's OpenAI compatibility accepts response_format only as json_schema
@@ -306,10 +311,12 @@ export function guardedModel(
         // errors are bugs, not upstream provider failures, so they must not be
         // classified as such or trigger a fallback.
         const usage = response.usage;
-        // Extract actual model from provider response if available (e.g., OpenRouter routers).
-        const providerData = (response as { providerData?: { completion?: { model?: string } } })
-          .providerData;
-        const actualModel = providerData?.completion?.model;
+        // Extract actual model from provider response if available.
+        // OpenRouter returns routing metadata in providerData.openrouter_metadata when X-OpenRouter-Metadata: enabled header is sent.
+        const providerData = response.providerData as
+          | { openrouter_metadata?: { endpoints?: { available?: Array<{ provider: string; model: string; selected: boolean }> } } }
+          | undefined;
+        const actualModel = providerData?.openrouter_metadata?.endpoints?.available?.find((ep) => ep.selected)?.model;
         if (
           usage &&
           Number.isFinite(usage.inputTokens) &&
