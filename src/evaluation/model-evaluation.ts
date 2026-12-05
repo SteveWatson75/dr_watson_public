@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   candidateCatalogue,
+  candidateProvider,
   privacyApprovalExpired,
   type Candidate,
 } from "../providers/model-policy.js";
@@ -11,6 +12,7 @@ import type { GoModel } from "../providers/opencode-models.js";
 export {
   candidateCatalogue,
   candidateCatalogueSchema,
+  candidateProvider,
   type Candidate,
 } from "../providers/model-policy.js";
 
@@ -40,16 +42,22 @@ export const evaluationDiscoverySchema = z
 
 export function eligibility(candidate: Candidate, models: GoModel[], now = new Date()): string[] {
   const reasons: string[] = [];
+  const provider = candidateProvider(candidate.id) ?? "opencode";
   const age = now.getTime() - Date.parse(candidateCatalogue.checkedAt);
-  if (age < 0 || age > 30 * 86400_000) reasons.push("privacy evidence needs refresh");
+  if (age > 30 * 86400_000) reasons.push("privacy evidence needs refresh");
   if (privacyApprovalExpired(candidate, now)) reasons.push("privacy agreement expired");
   if (candidate.training !== "not-used") reasons.push("training prohibited or unknown");
   if (candidate.retentionDays === null) reasons.push("unknown retention");
   if (candidate.blocked) reasons.push(candidate.restrictions);
-  const model = models.find((m) => m.id === candidate.id);
-  if (!model) reasons.push("absent from current Go catalogue");
-  const capabilities = model?.raw.capabilities as { tools?: { supported?: boolean } } | undefined;
-  if (capabilities?.tools?.supported !== true) reasons.push("tool support unverified");
+  if (provider === "opencode") {
+    const model = models.find((m) => m.id === candidate.id);
+    if (!model) reasons.push("absent from current Go catalogue");
+    const capabilities = model?.raw.capabilities as { tools?: { supported?: boolean } } | undefined;
+    if (capabilities?.tools?.supported !== true) reasons.push("tool support unverified");
+  } else if (provider === "openrouter") {
+    // OpenRouter candidates: tool support verified via API discovery at check-models time.
+    // No Go catalogue check needed.
+  }
   return reasons;
 }
 

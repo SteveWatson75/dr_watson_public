@@ -27,6 +27,7 @@ export type ModelFactory = (route: ModelRoute) => Promise<Model>;
 export interface ModelUsageRecord {
   provider: LlmProvider;
   model: string;
+  actualModel?: string;
   outcome: "used" | "failed";
   durationMs: number;
   inputTokens: number;
@@ -305,6 +306,10 @@ export function guardedModel(
         // errors are bugs, not upstream provider failures, so they must not be
         // classified as such or trigger a fallback.
         const usage = response.usage;
+        // Extract actual model from provider response if available (e.g., OpenRouter routers).
+        const providerData = (response as { providerData?: { completion?: { model?: string } } })
+          .providerData;
+        const actualModel = providerData?.completion?.model;
         if (
           usage &&
           Number.isFinite(usage.inputTokens) &&
@@ -336,6 +341,7 @@ export function guardedModel(
         report?.({
           provider: route.provider,
           model: settings.model,
+          actualModel,
           outcome: "used",
           durationMs: Math.round(performance.now() - attemptStartedAt),
           inputTokens:

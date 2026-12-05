@@ -81,6 +81,7 @@ export class MemoryStore {
         session_id INTEGER NOT NULL,
         provider TEXT NOT NULL,
         model TEXT,
+        actual_model TEXT,
         outcome TEXT NOT NULL CHECK (outcome IN ('used', 'failed')),
         duration_ms INTEGER NOT NULL DEFAULT 0,
         input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -241,6 +242,7 @@ export class MemoryStore {
     sessionId: number;
     provider: string;
     model?: string;
+    actualModel?: string;
     outcome: "used" | "failed";
     durationMs: number;
     inputTokens?: number;
@@ -250,9 +252,9 @@ export class MemoryStore {
       .prepare(
         `
       INSERT INTO model_usage (
-        agent_run_id, session_id, provider, model, outcome,
+        agent_run_id, session_id, provider, model, actual_model, outcome,
         duration_ms, input_tokens, output_tokens
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -260,6 +262,7 @@ export class MemoryStore {
         input.sessionId,
         input.provider,
         input.model ?? null,
+        input.actualModel ?? null,
         input.outcome,
         input.durationMs,
         input.inputTokens ?? 0,

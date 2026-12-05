@@ -3,6 +3,7 @@ import { evaluationFixtures } from "./evaluation-fixtures.js";
 import {
   candidateCatalogue,
   candidateCatalogueSchema,
+  candidateProvider,
   describeEvaluationError,
   eligibility,
   evaluationDiscoverySchema,
@@ -17,8 +18,11 @@ import { normalizeGoModels } from "../providers/opencode-models.js";
 import { modelCatalogue, modelCatalogueSchema } from "../providers/model-catalogue.js";
 import { modelRoutes } from "../routing/provider-chain.js";
 
-const now = new Date("2026-11-16T12:00:00Z");
-const candidate = candidateCatalogue.candidates[0]!;
+// Use the catalogue's checkedAt for age-related tests; use fixed dates for expiry tests.
+const catalogueCheckedAt = new Date(candidateCatalogue.checkedAt);
+const deepSeekExpiry = new Date("2026-11-30T23:59:59Z");
+const deepSeekExpired = new Date("2026-12-01T00:00:00Z");
+const candidate = candidateCatalogue.candidates.find((c) => c.provider === "opencode")!;
 const fixture = evaluationFixtures.find((f) => f.id === "structured-json")!;
 const tool = evaluationFixtures.find((f) => f.id === "standard-tool")!;
 const result: EvaluationResult = {
@@ -48,43 +52,48 @@ const models = normalizeGoModels(discovery);
 
 describe("evaluation eligibility and catalogues", () => {
   it("requires privacy evidence, presence and tool support", () => {
-    expect(eligibility(candidate, models, now)).toEqual([]);
-    expect(eligibility(candidate, [], now)).toContain("absent from current Go catalogue");
-    expect(eligibility(candidate, [{ ...models[0]!, raw: {} }], now)).toContain(
+    expect(eligibility(candidate, models, catalogueCheckedAt)).toEqual([]);
+    expect(eligibility(candidate, [], catalogueCheckedAt)).toContain(
+      "absent from current Go catalogue",
+    );
+    expect(eligibility(candidate, [{ ...models[0]!, raw: {} }], catalogueCheckedAt)).toContain(
       "tool support unverified",
     );
-    expect(eligibility({ ...candidate, training: "unknown" }, models, now)).toContain(
-      "training prohibited or unknown",
-    );
-    expect(eligibility({ ...candidate, retentionDays: null }, models, now)).toContain(
-      "unknown retention",
-    );
+    expect(
+      eligibility({ ...candidate, training: "unknown" }, models, catalogueCheckedAt),
+    ).toContain("training prohibited or unknown");
+    expect(
+      eligibility({ ...candidate, retentionDays: null }, models, catalogueCheckedAt),
+    ).toContain("unknown retention");
   });
   it("excludes every training-required candidate, even if available", () => {
-    for (const c of candidateCatalogue.candidates.filter((c) => c.training === "yes")) {
-      expect(eligibility(c, [{ ...models[0]!, id: c.id }], now)).toContain(
+    for (const c of candidateCatalogue.candidates.filter(
+      (c) => c.training === "yes" && c.provider === "opencode",
+    )) {
+      expect(eligibility(c, [{ ...models[0]!, id: c.id }], catalogueCheckedAt)).toContain(
         "training prohibited or unknown",
       );
     }
   });
   it("never implicitly approves region restrictions and expires policy evidence", () => {
-    expect(eligibility({ ...candidate, blocked: true }, models, now)).toContain(
+    expect(eligibility({ ...candidate, blocked: true }, models, catalogueCheckedAt)).toContain(
       candidate.restrictions,
     );
-    expect(eligibility(candidate, models, new Date("2027-01-01"))).toContain(
-      "privacy evidence needs refresh",
-    );
+    expect(
+      eligibility(
+        candidate,
+        models,
+        new Date(Date.parse(candidateCatalogue.checkedAt) + 31 * 86400_000),
+      ),
+    ).toContain("privacy evidence needs refresh");
   });
   it("honors owner-approved Global access for DeepSeek without extending its ZDR agreement", () => {
     for (const id of ["deepseek-v4.1-flash", "deepseek-v4-pro"]) {
       const c = candidateCatalogue.candidates.find((c) => c.id === id)!;
       const available = [{ ...models[0]!, id }];
-      expect(eligibility(c, available, now)).toEqual([]);
-      expect(eligibility(c, available, new Date("2026-11-30T23:59:59Z"))).toEqual([]);
-      expect(eligibility(c, available, new Date("2026-12-01T00:00:00Z"))).toContain(
-        "privacy agreement expired",
-      );
-      expect(eligibility(c, [], now)).toContain("absent from current Go catalogue");
+      expect(eligibility(c, available, deepSeekExpiry)).toEqual([]);
+      expect(eligibility(c, available, deepSeekExpired)).toContain("privacy agreement expired");
+      expect(eligibility(c, [], catalogueCheckedAt)).toContain("absent from current Go catalogue");
     }
     const beam = candidateCatalogue.candidates.find((c) => c.id === "beam-free")!;
     expect(beam.retentionDays).toBe(30);

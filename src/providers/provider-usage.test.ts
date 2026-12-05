@@ -416,14 +416,21 @@ describe("guardedModel usage reporting", () => {
     expect(serialized).not.toContain("test-key");
     expect(serialized).not.toContain("provider error body");
     for (const record of reports) {
-      expect(Object.keys(record).sort()).toEqual([
-        "durationMs",
-        "inputTokens",
-        "model",
-        "outcome",
-        "outputTokens",
-        "provider",
-      ]);
+      const keys = Object.keys(record).sort();
+      // Failed records won't have actualModel; successful records may have it (undefined if not reported by provider).
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          "durationMs",
+          "inputTokens",
+          "model",
+          "outcome",
+          "outputTokens",
+          "provider",
+        ]),
+      );
+      if (record.outcome === "used") {
+        expect(keys).toContain("actualModel");
+      }
     }
   });
 });

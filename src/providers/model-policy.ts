@@ -12,6 +12,7 @@ export const candidateCatalogueSchema = z
         z
           .object({
             id: z.string().min(1),
+            provider: z.enum(["opencode", "openrouter"]).default("opencode"),
             tiers: z.array(z.enum(["cheap", "standard", "hard"])).min(1),
             training: z.enum(["not-used", "yes", "unknown"]),
             retentionDays: z.number().int().nonnegative().nullable(),
@@ -27,8 +28,8 @@ export const candidateCatalogueSchema = z
   })
   .strict()
   .refine(
-    (c) => new Set(c.candidates.map((m) => m.id)).size === c.candidates.length,
-    "duplicate candidate",
+    (c) => new Set(c.candidates.map((m) => `${m.provider}:${m.id}`)).size === c.candidates.length,
+    "duplicate candidate provider:id combination",
   );
 
 export const candidateCatalogue = candidateCatalogueSchema.parse(candidatesJson);
@@ -76,4 +77,9 @@ export function productionPrivacyEligibility(
     };
   }
   return { eligible: true, reviewed: true };
+}
+
+export function candidateProvider(model: string): "opencode" | "openrouter" | undefined {
+  const policy = candidateCatalogue.candidates.find((candidate) => candidate.id === model);
+  return policy?.provider;
 }

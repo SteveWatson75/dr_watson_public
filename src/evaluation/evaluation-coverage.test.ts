@@ -14,9 +14,12 @@ const snapshot = JSON.parse(
 const models = normalizeGoModels(snapshot.raw as GoCatalogueRaw);
 const checkedAt = new Date(snapshot.checkedAt);
 
+// Round 2 only evaluated OpenCode Go candidates. Filter to those.
+const round2Candidates = candidateCatalogue.candidates.filter((c) => c.provider === "opencode");
+
 describe("round 2 coverage against refreshed discovery", () => {
   it("keeps every reviewed non-training candidate discoverable with tool support", () => {
-    for (const candidate of candidateCatalogue.candidates.filter(
+    for (const candidate of round2Candidates.filter(
       (c) => c.training === "not-used" && !c.blocked && c.retentionDays !== null,
     )) {
       expect(eligibility(candidate, models, checkedAt), candidate.id).toEqual([]);
@@ -30,7 +33,7 @@ describe("round 2 coverage against refreshed discovery", () => {
 
   it("keeps every tier plan within the per-invocation request limit", () => {
     for (const tier of ["cheap", "standard", "hard"] as const) {
-      const eligible = candidateCatalogue.candidates.filter(
+      const eligible = round2Candidates.filter(
         (candidate) =>
           candidate.tiers.includes(tier) && eligibility(candidate, models, checkedAt).length === 0,
       );

@@ -13,6 +13,7 @@ import { evaluationFixtures } from "./evaluation-fixtures.js";
 import { evaluationFixtureSetVersion, evaluationFixturesV2 } from "./evaluation-fixtures-v2.js";
 import {
   candidateCatalogue,
+  candidateProvider,
   describeEvaluationError,
   eligibility,
   evaluationDiscoverySchema,
@@ -20,6 +21,7 @@ import {
   rankCandidates,
   summarizeV2,
   type EvaluationResult,
+  type Candidate,
 } from "./model-evaluation.js";
 import { estimateEvaluationPlan, tokenBound } from "./evaluation-plan.js";
 import { buildEvaluationReport } from "./evaluation-report.js";
@@ -122,15 +124,25 @@ async function run() {
     throw new Error("--plan is offline only and cannot accompany --run/--list/--dry-run");
   if (live && (!values["no-extra-usage"] || !values.out))
     throw new Error("Live runs require --no-extra-usage (owner confirms disabled) and --out");
-  const catalogue = live
-    ? await fetchGoCatalogue()
-    : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
-  evaluationDiscoverySchema.parse(catalogue);
+
+  // Fetch Go catalogue for opencode candidates; OpenRouter candidates don't need it.
+  const opencodeCandidates = candidates.filter((c) => candidateProvider(c.id) === "opencode");
+  const openrouterCandidates = candidates.filter((c) => candidateProvider(c.id) === "openrouter");
+  const catalogue =
+    live && opencodeCandidates.length > 0
+      ? await fetchGoCatalogue()
+      : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
+  if (opencodeCandidates.length > 0) {
+    evaluationDiscoverySchema.parse(catalogue);
+  }
   const models = normalizeGoModels(catalogue);
+
   const exclusions = candidates.map((candidate) => ({
     model: candidate.id,
-    exclusions: eligibility(candidate, models),
+    exclusions:
+      candidateProvider(candidate.id) === "opencode" ? eligibility(candidate, models) : [], // OpenRouter candidates: eligibility checked separately (privacy, etc.)
   }));
+
   const estimate = estimateEvaluationPlan(
     candidates,
     fixtures,
@@ -173,13 +185,36 @@ async function run() {
   }
   const requests = candidates.length * fixtures.length * repetitions;
   if (requests > 100) throw new Error("Maximum 100 requests per invocation");
-  const client = new OpenAI({
-    apiKey: providerApiKey("opencode"),
-    baseURL: providerDefaults.opencode.baseUrl,
-    maxRetries: 0,
-    timeout: timeoutMs,
-    defaultHeaders: { "User-Agent": "dr-watson/0.1.0" },
-  });
+
+  // Create clients per provider
+  const clients = new Map<string, OpenAI>();
+  if (opencodeCandidates.length > 0) {
+    clients.set(
+      "opencode",
+      new OpenAI({
+        apiKey: providerApiKey("opencode"),
+        baseURL: providerDefaults.opencode.baseUrl,
+        maxRetries: 0,
+        timeout: timeoutMs,
+        defaultHeaders: { "User-Agent": "dr-watson/0.1.0" },
+      }),
+    );
+  }
+  if (openrouterCandidates.length > 0) {
+    const openrouterKey = providerApiKey("openrouter");
+    if (!openrouterKey) throw new Error("OPENROUTER_API_KEY not set");
+    clients.set(
+      "openrouter",
+      new OpenAI({
+        apiKey: openrouterKey,
+        baseURL: providerDefaults.openrouter.baseUrl,
+        maxRetries: 0,
+        timeout: timeoutMs,
+        defaultHeaders: { "User-Agent": "dr-watson/0.1.0" },
+      }),
+    );
+  }
+
   const startedAt = new Date().toISOString();
   const results: EvaluationResult[] = [];
   const stopped = new Set<string>();
@@ -192,7 +227,10 @@ async function run() {
     startedAt,
     tier,
     repetitions,
-    endpoint: providerDefaults.opencode.baseUrl,
+    endpoints: {
+      opencode: providerDefaults.opencode.baseUrl,
+      openrouter: providerDefaults.openrouter.baseUrl,
+    },
     environment: { node: process.version, platform: process.platform, arch: process.arch },
     settings: {
       maxTokens,
@@ -207,7 +245,7 @@ async function run() {
     fixtureHash: createHash("sha256").update(JSON.stringify(fixtures)).digest("hex"),
     fixtures,
     candidateCatalogue,
-    catalogue,
+    catalogue: opencodeCandidates.length > 0 ? catalogue : undefined,
     plan: exclusions,
   };
   const save = (initial = false) =>
@@ -246,6 +284,9 @@ async function run() {
           save();
           continue;
         }
+        const provider = candidateProvider(candidate.id) ?? "opencode";
+        const client = clients.get(provider);
+        if (!client) throw new Error(`No client for provider ${provider}`);
         const started = performance.now();
         let result: EvaluationResult;
         try {

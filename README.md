@@ -84,7 +84,7 @@ Automatic selection uses simple local task rules:
 | `standard` | Implementation, multi-file changes, repo analysis, debugging, long coding tasks |
 | `hard` | Architecture, difficult debugging, code/PR review |
 
-Use `/tier cheap`, `/tier standard`, `/tier hard`, or `/tier auto` to control the tier for subsequent prompts. On provider failure, automatic routing tries the remaining Go models in the selected tier, then other configured providers, and finally Ollama. Missing keys are skipped. Errors unrelated to provider availability stop the run. Code-review requests route to `hard` automatically.
+Use `/tier cheap`, `/tier standard`, `/tier hard`, or `/tier auto` to control the tier for subsequent prompts. On provider failure, automatic routing tries the remaining Go models in the selected tier, then other configured providers (including explicit OpenRouter free models), and finally Ollama. Missing keys are skipped. Errors unrelated to provider availability stop the run. Code-review requests route to `hard` automatically.
 
 Exact model identities and fallback order live only in `config/models.json`.
 Routes change through evaluated, owner-reviewed edits, never discovery or ranking.
@@ -94,6 +94,20 @@ and [privacy requirements](SECURITY.md#local-operation-and-owner-authorization).
 evaluation eligibility is not routing approval.
 
 Use `/provider ollama` to stay local, `/provider anthropic` or `/provider gemini` for an explicit provider, and `/provider auto` to restore task routing. Provider overrides fall back only to Ollama. Existing `openai`, `openrouter` and `groq` providers remain manual choices. Set `LLM_PROVIDER`, `LLM_MODEL` and `LLM_BASE_URL` locally for persistent overrides; `LLM_MODEL` requires an explicit provider. Ollama defaults to `llama3.2:3b` at `http://127.0.0.1:11434/v1`; only loopback URLs are allowed.
+
+### OpenRouter explicit model selection
+
+Dr Watson uses explicitly selected, evaluated OpenRouter free models instead of the unrestricted `openrouter/free` router. Approved models are listed in `config/models.json` with zero-cost pricing entries and appear in the automatic tier routes after the OpenCode Go models. The current approved OpenRouter free models are:
+
+| Tier | Models |
+| --- | --- |
+| `cheap` | `recursive/flint-v1.1:free`, `google/gemma-4-26b-a4b-it:free` |
+| `standard` | `recursive/flint-v1.1:free`, `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free` |
+| `hard` | `google/gemma-4-31b-it:free` |
+
+These models were selected based on evaluation evidence (tool support, structured output, reasoning capabilities) and privacy posture (open-weight, no training on request data). The `openrouter/free` router has been removed from automatic routing to ensure deterministic model selection and prevent silent fallback to unsuitable models.
+
+To manually select an OpenRouter model, use `/provider openrouter` (which uses the first OpenRouter route in the current tier) or set `LLM_PROVIDER=openrouter` and `LLM_MODEL=<model-id>` in `.env`. The `OPENROUTER_API_KEY` must be configured in `.env` for OpenRouter routes to be available.
 
 Other commands: `/projects`, `/use <project>`, `/side [question]`, `/back`, `/remember <fact>`, `/stats`, `exit`. Optional `AUTO_MEMORY=true` uses the same guarded model path for memory extraction.
 
@@ -161,7 +175,7 @@ Flow: user request → deterministic task tier → approved model routes → pro
 attempts/fallback → model usage records → final response. Planned routing and
 actual model usage are recorded separately.
 
-`/stats` attributes requests, tokens and latency to the provider and model that actually served each call, because fallback means the planned route is not always the one that answers. One agent run can use several models, so every invocation attempt is recorded separately in `data/dr-watson.db`: `routing_decisions` records the planned route before the run (`route = planned`; older rows say `active`, which meant planned at the time), `agent_runs` records the run outcome with `model` listing the models that actually served it in first-use order (`+`-separated, or `none` when no route produced a response), and `model_usage` records each invocation attempt as `used` or `failed` with its own token counts and latency.
+`/stats` attributes requests, tokens and latency to the provider and model that actually served each call, because fallback means the planned route is not always the one that answers. One agent run can use several models, so every invocation attempt is recorded separately in `data/dr-watson.db`: `routing_decisions` records the planned route before the run (`route = planned`; older rows say `active`, which meant planned at the time), `agent_runs` records the run outcome with `model` listing the models that actually served it in first-use order (`+`-separated, or `none` when no route produced a response), and `model_usage` records each invocation attempt as `used` or `failed` with its own token counts, latency, and (where reported by the provider) the actual model identity in the `actual_model` column.
 
 Terminology in `/stats`: `Provider/model performance` counts model invocation **attempts** — one `model_usage` row per attempt, `used` when the model answered and `failed` when the provider rejected the call. These are not agent **runs**: `Agent usage` counts agent runs, and one run normally makes several attempts. A request is counted only once the model invocation begins. Routes skipped before any provider call — privacy expiry, missing API keys, budget limits or Go cooldowns — and routes that fail during local provider initialization are never attempts or requests; they keep only their safe warning. Observability rows never contain prompts, responses, credentials, request bodies or provider error text. Databases created before `model_usage` existed stay readable: runs without invocation rows keep their original attribution.
 

@@ -102,7 +102,7 @@ describe("monthly budget", () => {
     const { db } = ledger();
     db.reserve("gemini", "gemini-3.8-flash", 20);
     const factory = vi.fn(async () => fakeModel());
-    const freeRoute = { provider: "opencode", model: "deepseek-v4.1-flash" } as const;
+    const freeRoute = { provider: "opencode", model: "mimo-v2.6-flash" } as const;
     const model = guardedModel(
       [{ provider: "anthropic" }, freeRoute, { provider: "ollama" }],
       db,
@@ -121,7 +121,7 @@ describe("monthly budget", () => {
       vi.stubEnv("OPENCODE_API_KEY", "test-key");
       const { db } = ledger(0, 0);
       const unavailable = { provider: "opencode" as const, model: "mimo-v2.6-flash" };
-      const fallback = { provider: "opencode" as const, model: "deepseek-v4.1-flash" };
+      const fallback = { provider: "opencode" as const, model: "glm-5.3-flash" };
       const failing = {
         ...fakeModel(),
         getResponse: vi.fn(async () => {
