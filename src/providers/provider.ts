@@ -198,6 +198,28 @@ export function guardedModel(
         // emitting a tool call. Give OpenCode Go enough room to reason and still act.
         const outputLimit = route.provider === "opencode" ? 8192 : 2048;
         const maxTokens = Math.min(request.modelSettings.maxTokens ?? outputLimit, outputLimit);
+
+        // Build OpenRouter provider preferences for privacy enforcement
+        const openRouterProviderPrefs: Record<string, unknown> = {};
+        if (route.provider === "openrouter") {
+          const isAuthorizedGemma =
+            settings.model === "google/gemma-4-26b-a4b-it:free" ||
+            settings.model === "google/gemma-4-31b-it:free";
+
+          if (isAuthorizedGemma) {
+            // Owner authorized 2026-12-05: Safety Retention acceptable for these verified Google endpoints
+            // No ZDR requirement; restrict to Google AI Studio provider; deny training collection
+            openRouterProviderPrefs.data_collection = "deny";
+            openRouterProviderPrefs.only = ["google-ai-studio"];
+            openRouterProviderPrefs.max_price = { prompt: 0, completion: 0 };
+          } else {
+            // Enforce ZDR for other OpenRouter routes (repository policy requires ZDR)
+            openRouterProviderPrefs.zdr = true;
+            openRouterProviderPrefs.data_collection = "deny";
+            openRouterProviderPrefs.max_price = { prompt: 0, completion: 0 };
+          }
+        }
+
         let boundedRequest: ModelRequest = {
           ...request,
           systemInstructions:
@@ -212,7 +234,10 @@ export function guardedModel(
             ...request.modelSettings,
             maxTokens,
             retry: undefined,
-            providerData: undefined,
+            providerData:
+              Object.keys(openRouterProviderPrefs).length > 0
+                ? openRouterProviderPrefs
+                : undefined,
           },
         };
         if (/haiku/i.test(settings.model)) {

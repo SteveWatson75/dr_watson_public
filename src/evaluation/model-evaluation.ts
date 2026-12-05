@@ -48,7 +48,10 @@ export function eligibility(candidate: Candidate, models: GoModel[], now = new D
   if (age > 30 * 86400_000) reasons.push("privacy evidence needs refresh");
   if (privacyApprovalExpired(candidate, now)) reasons.push("privacy agreement expired");
   if (candidate.training !== "not-used") reasons.push("training prohibited or unknown");
-  if (candidate.retentionDays === null) reasons.push("unknown retention");
+  // Allow retentionDays === null if owner has explicitly authorized via privacyValidThrough
+  // (e.g., Google Safety Retention endpoints for specific Gemma free models authorized 2026-12-05)
+  const hasOwnerAuthorization = candidate.privacyValidThrough && !privacyApprovalExpired(candidate, now);
+  if (candidate.retentionDays === null && !hasOwnerAuthorization) reasons.push("unknown retention");
   if (candidate.blocked) reasons.push(candidate.restrictions);
   if (provider === "opencode") {
     const model = models.find((m) => m.id === candidate.id);

@@ -211,10 +211,18 @@ async function run() {
   }
 
   // Pre-flight check: verify OpenRouter candidates have ZDR endpoints available
-  if (openrouterCandidates.length > 0) {
+  // Exception: owner-authorized Gemma free models use Google AI Studio with Safety Retention (authorized 2026-12-05)
+  const authorizedGemmaModels = new Set([
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-4-31b-it:free",
+  ]);
+  const zdrRequiredCandidates = openrouterCandidates.filter(
+    (c) => !authorizedGemmaModels.has(c.id),
+  );
+  if (zdrRequiredCandidates.length > 0) {
     const openrouterKey = providerApiKey("openrouter");
     if (!openrouterKey) throw new Error("OPENROUTER_API_KEY not set for ZDR endpoint check");
-    for (const candidate of openrouterCandidates) {
+    for (const candidate of zdrRequiredCandidates) {
       const hasZdr = await checkOpenRouterZdrEndpoint(candidate.id, openrouterKey);
       if (!hasZdr) {
         throw new Error(
@@ -336,12 +344,25 @@ async function run() {
           // Build provider preferences for privacy enforcement
           const providerPrefs: Record<string, unknown> = {};
           if (provider === "openrouter") {
-            // Enforce ZDR for OpenRouter evaluation requests (repository policy requires ZDR)
-            providerPrefs.zdr = true;
-            // Deny providers that collect data for training
-            providerPrefs.data_collection = "deny";
-            // Limit to free models only (max_price 0)
-            providerPrefs.max_price = { prompt: 0, completion: 0 };
+            // Check if this is one of the owner-authorized Gemma free models
+            const isAuthorizedGemma =
+              candidate.id === "google/gemma-4-26b-a4b-it:free" ||
+              candidate.id === "google/gemma-4-31b-it:free";
+
+            if (isAuthorizedGemma) {
+              // Owner authorized 2026-12-05: Safety Retention acceptable for these verified Google endpoints
+              // No ZDR requirement; restrict to Google AI Studio provider; deny training collection
+              providerPrefs.data_collection = "deny";
+              providerPrefs.only = ["google-ai-studio"];
+              providerPrefs.max_price = { prompt: 0, completion: 0 };
+            } else {
+              // Enforce ZDR for other OpenRouter evaluation requests (repository policy requires ZDR)
+              providerPrefs.zdr = true;
+              // Deny providers that collect data for training
+              providerPrefs.data_collection = "deny";
+              // Limit to free models only (max_price 0)
+              providerPrefs.max_price = { prompt: 0, completion: 0 };
+            }
           }
           const response = await client.chat.completions.create(
             {

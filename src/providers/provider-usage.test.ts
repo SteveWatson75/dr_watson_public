@@ -450,16 +450,16 @@ describe("guardedModel usage reporting", () => {
       ],
       providerData: {
         openrouter_metadata: {
-          requested: "recursive/flint-v1.1:free",
+          requested: "google/gemma-4-26b-a4b-it:free",
           strategy: "direct",
           region: "iad",
-          summary: "available=1, selected=Recursive",
+          summary: "available=1, selected=Google AI Studio",
           attempt: 1,
           is_byok: false,
           endpoints: {
             total: 1,
             available: [
-              { provider: "Recursive", model: "recursive/flint-v1.1:free", selected: true },
+              { provider: "Google AI Studio", model: "google/gemma-4-26b-a4b-it:free", selected: true },
             ],
           },
         },
@@ -473,7 +473,7 @@ describe("guardedModel usage reporting", () => {
     }));
     // Test with only OpenRouter route (no fallback) to isolate the metadata extraction
     await guardedModel(
-      [{ provider: "openrouter", model: "recursive/flint-v1.1:free" }],
+      [{ provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" }],
       ledger,
       factory,
       vi.fn(),
@@ -484,9 +484,9 @@ describe("guardedModel usage reporting", () => {
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({
       provider: "openrouter",
-      model: "recursive/flint-v1.1:free",
+      model: "google/gemma-4-26b-a4b-it:free",
       outcome: "used",
-      actualModel: "recursive/flint-v1.1:free",
+      actualModel: "google/gemma-4-26b-a4b-it:free",
     });
   });
 

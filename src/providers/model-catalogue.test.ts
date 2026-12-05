@@ -130,10 +130,7 @@ describe("catalogue route equivalence", () => {
     const legacyCheap = stripMandatoryExclusions(legacyJson.tierRoutes.cheap);
     const expectedCheap = legacyCheap.flatMap((route): { provider: string; model: string }[] =>
       route.provider === "openrouter" && route.model === "openrouter/free"
-        ? [
-            { provider: "openrouter", model: "recursive/flint-v1.1:free" },
-            { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
-          ]
+        ? [{ provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" }]
         : [{ provider: route.provider, model: route.model! }],
     );
     expect(modelRoutes("cheap", "auto")).toEqual(expectedCheap);
@@ -159,7 +156,6 @@ describe("catalogue route equivalence", () => {
       (route): { provider: string; model: string }[] =>
         route.provider === "openrouter" && route.model === "openrouter/free"
           ? [
-              { provider: "openrouter", model: "recursive/flint-v1.1:free" },
               { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
               { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
             ]
@@ -197,7 +193,7 @@ describe("catalogue route equivalence", () => {
       { provider: "ollama" },
     ]);
     expect(modelRoutes("cheap", "openrouter")).toEqual([
-      { provider: "openrouter", model: "recursive/flint-v1.1:free" },
+      { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
       { provider: "ollama" },
     ]);
     expect(modelRoutes("hard", "ollama")).toEqual([{ provider: "ollama" }]);
@@ -213,10 +209,10 @@ describe("catalogue pricing equivalence", () => {
     const legacyDefaults = Object.fromEntries(
       legacyJson.providers.map(({ id, model, baseUrl }) => [id, { model, baseUrl }]),
     );
-    // openrouter default model changed from openrouter/free to recursive/flint-v1.1:free
+    // openrouter default model changed from openrouter/free to google/gemma-4-26b-a4b-it:free
     expect(providerDefaults).toEqual({
       ...legacyDefaults,
-      openrouter: { model: "recursive/flint-v1.1:free", baseUrl: "https://openrouter.ai/api/v1" },
+      openrouter: { model: "google/gemma-4-26b-a4b-it:free", baseUrl: "https://openrouter.ai/api/v1" },
     });
   });
 
@@ -229,7 +225,6 @@ describe("catalogue pricing equivalence", () => {
         ...legacyKeys,
         "opencode:qwen4-max",
         "opencode:kimi-k3.1-pro",
-        "openrouter:recursive/flint-v1.1:free",
         "openrouter:google/gemma-4-26b-a4b-it:free",
         "openrouter:google/gemma-4-31b-it:free",
       ].sort(),
@@ -248,7 +243,6 @@ describe("catalogue pricing equivalence", () => {
     }
     // New explicit OpenRouter free models (zero cash price).
     for (const model of [
-      "recursive/flint-v1.1:free",
       "google/gemma-4-26b-a4b-it:free",
       "google/gemma-4-31b-it:free",
     ]) {
