@@ -40,9 +40,10 @@ const goCooldowns = new Map<string, number>();
 const GO_COOLDOWN_MS = 5 * 60 * 60 * 1000;
 
 function goHeaders(provider: LlmProvider) {
-  const base = provider === "opencode"
-    ? { "User-Agent": "dr-watson/0.1.0", "x-opencode-session": goSession }
-    : { "User-Agent": "dr-watson/0.1.0" };
+  const base =
+    provider === "opencode"
+      ? { "User-Agent": "dr-watson/0.1.0", "x-opencode-session": goSession }
+      : { "User-Agent": "dr-watson/0.1.0" };
   // Enable OpenRouter router metadata to capture actual model served
   if (provider === "openrouter") {
     return { ...base, "X-OpenRouter-Metadata": "enabled" };
@@ -167,9 +168,11 @@ export function guardedModel(
         const routeKey = `${route.provider}:${settings.model}`;
         // Check the resolved model, including explicit provider/model overrides.
         // Skip before reserving budget or constructing a prohibited provider.
+        // Both reviewed providers are enforced here; unrelated providers keep
+        // their existing behaviour.
         const privacyBlocked = () => {
-          if (route.provider !== "opencode") return false;
-          const privacy = productionPrivacyEligibility("opencode", settings.model);
+          if (route.provider !== "opencode" && route.provider !== "openrouter") return false;
+          const privacy = productionPrivacyEligibility(route.provider, settings.model);
           if (privacy.eligible) return false;
           reason = `${routeKey} ${privacy.reason}.`;
           warn(`${reason} Trying the next configured route.`);
@@ -220,9 +223,7 @@ export function guardedModel(
             maxTokens,
             retry: undefined,
             providerData:
-              Object.keys(openRouterProviderPrefs).length > 0
-                ? openRouterProviderPrefs
-                : undefined,
+              Object.keys(openRouterProviderPrefs).length > 0 ? openRouterProviderPrefs : undefined,
           },
         };
         if (/haiku/i.test(settings.model)) {
@@ -324,9 +325,17 @@ export function guardedModel(
         // Extract actual model from provider response if available.
         // OpenRouter returns routing metadata in providerData.openrouter_metadata when X-OpenRouter-Metadata: enabled header is sent.
         const providerData = response.providerData as
-          | { openrouter_metadata?: { endpoints?: { available?: Array<{ provider: string; model: string; selected: boolean }> } } }
+          | {
+              openrouter_metadata?: {
+                endpoints?: {
+                  available?: Array<{ provider: string; model: string; selected: boolean }>;
+                };
+              };
+            }
           | undefined;
-        const actualModel = providerData?.openrouter_metadata?.endpoints?.available?.find((ep) => ep.selected)?.model;
+        const actualModel = providerData?.openrouter_metadata?.endpoints?.available?.find(
+          (ep) => ep.selected,
+        )?.model;
         if (
           usage &&
           Number.isFinite(usage.inputTokens) &&

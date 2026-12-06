@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Usage, type Model, type ModelRequest } from "@openai/agents";
+import {
+  Usage,
+  setTracingDisabled,
+  withTrace,
+  type Model,
+  type ModelRequest,
+} from "@openai/agents";
 import { BudgetLedger } from "../budget.js";
 import { config } from "../config.js";
 import { guardedModel, type ModelFactory } from "./provider.js";
 import { modelRoutes } from "../routing/provider-chain.js";
 import { candidateCatalogue, productionPrivacyEligibility } from "./model-policy.js";
 
+setTracingDisabled(true);
 const request: ModelRequest = {
   input: "Synthetic test",
   modelSettings: {},
@@ -40,6 +47,7 @@ afterEach(() => {
   Object.assign(config, originalConfig);
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -142,20 +150,36 @@ describe("production privacy expiry", () => {
 
   it("treats DeepSeek's reviewed approval as valid through 2026-11-30 UTC and expired from 2026-12-01", () => {
     expect(
-      productionPrivacyEligibility("opencode", "deepseek-v4.1-flash", new Date("2026-11-30T23:59:59.999Z")),
+      productionPrivacyEligibility(
+        "opencode",
+        "deepseek-v4.1-flash",
+        new Date("2026-11-30T23:59:59.999Z"),
+      ),
     ).toEqual({ eligible: true, reviewed: true });
     expect(
-      productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-11-30T23:59:59.999Z")),
+      productionPrivacyEligibility(
+        "opencode",
+        "deepseek-v4-pro",
+        new Date("2026-11-30T23:59:59.999Z"),
+      ),
     ).toEqual({ eligible: true, reviewed: true });
     expect(
-      productionPrivacyEligibility("opencode", "deepseek-v4.1-flash", new Date("2026-12-01T00:00:00.000Z")),
+      productionPrivacyEligibility(
+        "opencode",
+        "deepseek-v4.1-flash",
+        new Date("2026-12-01T00:00:00.000Z"),
+      ),
     ).toEqual({
       eligible: false,
       reviewed: true,
       reason: "privacy approval expired after 2026-11-30",
     });
     expect(
-      productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-12-01T00:00:00.000Z")),
+      productionPrivacyEligibility(
+        "opencode",
+        "deepseek-v4-pro",
+        new Date("2026-12-01T00:00:00.000Z"),
+      ),
     ).toEqual({
       eligible: false,
       reviewed: true,
@@ -294,5 +318,226 @@ describe("production privacy expiry", () => {
     ).rejects.toThrow("privacy approval expired");
     expect(factory).not.toHaveBeenCalled();
     expect(reserve).not.toHaveBeenCalled();
+  });
+});
+
+describe("OpenRouter production privacy and transport", () => {
+  const gemma = "google/gemma-4-26b-a4b-it:free";
+
+  function openRouterResponse() {
+    return {
+      id: "chatcmpl-test",
+      object: "chat.completion",
+      created: 0,
+      model: "served-model",
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    };
+  }
+
+  function mockTransport() {
+    const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      captured.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response(JSON.stringify(openRouterResponse()), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return captured;
+  }
+
+  function zdrCandidate() {
+    return {
+      id: "example/zdr-free",
+      provider: "openrouter" as const,
+      tiers: ["cheap" as const],
+      training: "not-used" as const,
+      retentionDays: 0,
+      restrictions: "Synthetic reviewed ZDR candidate for transport tests",
+      evidenceCheckedAt: "2026-11-16",
+      input: 0,
+      output: 0,
+    };
+  }
+
+  it("blocks an explicitly prohibited OpenRouter candidate before provider construction", async () => {
+    const policy = candidateCatalogue.candidates.find((candidate) => candidate.id === gemma)!;
+    policy.blocked = true;
+    try {
+      const factory = vi.fn<ModelFactory>(async () => fakeModel());
+      const reserve = vi.spyOn(ledger, "reserve");
+      const warn = vi.fn();
+      await guardedModel(
+        [{ provider: "openrouter", model: gemma }, { provider: "ollama" }],
+        ledger,
+        factory,
+        warn,
+      ).getResponse(request);
+      expect(factory).toHaveBeenCalledExactlyOnceWith({ provider: "ollama" });
+      expect(reserve.mock.calls.map(([provider]) => provider)).toEqual(["ollama"]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("privacy policy blocked"));
+    } finally {
+      delete policy.blocked;
+    }
+  });
+
+  it("blocks an expired OpenRouter privacy approval before provider construction", async () => {
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+    const factory = vi.fn<ModelFactory>(async () => fakeModel());
+    const reserve = vi.spyOn(ledger, "reserve");
+    const warn = vi.fn();
+    await guardedModel(
+      [{ provider: "openrouter", model: gemma }, { provider: "ollama" }],
+      ledger,
+      factory,
+      warn,
+    ).getResponse(request);
+    expect(factory).toHaveBeenCalledExactlyOnceWith({ provider: "ollama" });
+    expect(reserve.mock.calls.map(([provider]) => provider)).toEqual(["ollama"]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("privacy approval expired after 2026-12-05"),
+    );
+  });
+
+  it("rejects OpenRouter candidates with unknown training or unauthorized retention", async () => {
+    const factory = vi.fn<ModelFactory>(async () => fakeModel());
+    const warn = vi.fn();
+    const model = guardedModel(
+      [
+        { provider: "openrouter", model: "nvidia/nemotron-3-ultra-550b-a55b:free" },
+        { provider: "openrouter", model: "recursive/flint-v1.1:free" },
+        { provider: "openrouter", model: "owner/unreviewed:free" },
+        { provider: "ollama" },
+      ],
+      ledger,
+      factory,
+      warn,
+    );
+    await model.getResponse(request);
+    expect(factory).toHaveBeenCalledExactlyOnceWith({ provider: "ollama" });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("training on request data is unknown"),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("retention policy is unknown or unauthorized"),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("has no reviewed OpenRouter privacy policy"),
+    );
+  });
+
+  it("rechecks OpenRouter restrictions immediately before invocation", async () => {
+    const policy = candidateCatalogue.candidates.find((candidate) => candidate.id === gemma)!;
+    const original = { ...policy };
+    const prohibited = fakeModel();
+    const fallback = fakeModel();
+    const factory = vi.fn<ModelFactory>(async (route) => {
+      if (route.provider === "openrouter") {
+        policy.blocked = true;
+        return prohibited;
+      }
+      return fallback;
+    });
+    try {
+      await guardedModel(
+        [{ provider: "openrouter", model: gemma }, { provider: "ollama" }],
+        ledger,
+        factory,
+        vi.fn(),
+      ).getResponse(request);
+      expect(prohibited.getResponse).not.toHaveBeenCalled();
+      expect(fallback.getResponse).toHaveBeenCalledOnce();
+    } finally {
+      delete policy.blocked;
+      Object.assign(policy, original);
+    }
+  });
+
+  it("serializes authorized Gemma Safety Retention restrictions into the real request body", async () => {
+    const captured = mockTransport();
+    await withTrace("openrouter-transport", () =>
+      guardedModel(
+        [{ provider: "openrouter", model: gemma }],
+        ledger,
+        undefined,
+        vi.fn(),
+      ).getResponse(request),
+    );
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(captured[0]!.body.provider).toEqual({
+      data_collection: "deny",
+      only: ["google-ai-studio"],
+      max_price: { prompt: 0, completion: 0 },
+    });
+  });
+
+  it("serializes ZDR restrictions for other eligible OpenRouter models into the real request body", async () => {
+    const candidate = zdrCandidate();
+    candidateCatalogue.candidates.push(candidate);
+    vi.stubEnv("LLM_INPUT_USD_PER_MILLION", "0");
+    vi.stubEnv("LLM_OUTPUT_USD_PER_MILLION", "0");
+    try {
+      const captured = mockTransport();
+      await withTrace("openrouter-transport", () =>
+        guardedModel(
+          [{ provider: "openrouter", model: candidate.id }],
+          ledger,
+          undefined,
+          vi.fn(),
+        ).getResponse(request),
+      );
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.body.provider).toEqual({
+        zdr: true,
+        data_collection: "deny",
+        max_price: { prompt: 0, completion: 0 },
+      });
+    } finally {
+      candidateCatalogue.candidates.pop();
+    }
+  });
+
+  it("does not let caller-supplied providerData override OpenRouter restrictions", async () => {
+    const candidate = zdrCandidate();
+    candidateCatalogue.candidates.push(candidate);
+    vi.stubEnv("LLM_INPUT_USD_PER_MILLION", "0");
+    vi.stubEnv("LLM_OUTPUT_USD_PER_MILLION", "0");
+    try {
+      const captured = mockTransport();
+      await withTrace("openrouter-transport", () =>
+        guardedModel(
+          [{ provider: "openrouter", model: candidate.id }],
+          ledger,
+          undefined,
+          vi.fn(),
+        ).getResponse({
+          ...request,
+          modelSettings: {
+            providerData: {
+              provider: {
+                zdr: false,
+                data_collection: "allow",
+                only: ["untrusted-provider"],
+                max_price: { prompt: 99, completion: 99 },
+              },
+            },
+          },
+        }),
+      );
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.body.provider).toEqual({
+        zdr: true,
+        data_collection: "deny",
+        max_price: { prompt: 0, completion: 0 },
+      });
+    } finally {
+      candidateCatalogue.candidates.pop();
+    }
   });
 });

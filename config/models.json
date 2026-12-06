@@ -15,7 +15,6 @@
       { "provider": "opencode", "model": "glm-5.3-flash" },
       { "provider": "opencode", "model": "deepseek-v4.1-flash" },
       { "provider": "opencode", "model": "beam-free" },
-      { "provider": "openrouter", "model": "google/gemma-4-26b-a4b-it:free" },
       { "provider": "anthropic", "model": "claude-haiku-5-5" },
       { "provider": "gemini", "model": "gemini-3.8-flash" }
     ],
@@ -24,8 +23,6 @@
       { "provider": "opencode", "model": "deepseek-v4.1-flash" },
       { "provider": "opencode", "model": "kimi-k2.7-code" },
       { "provider": "opencode", "model": "beam-free" },
-      { "provider": "openrouter", "model": "google/gemma-4-26b-a4b-it:free" },
-      { "provider": "openrouter", "model": "google/gemma-4-31b-it:free" },
       { "provider": "gemini", "model": "gemini-3.8-flash" },
       { "provider": "anthropic", "model": "claude-sonnet-5-5" }
     ],
@@ -37,7 +34,6 @@
       { "provider": "opencode", "model": "qwen3.8-max" },
       { "provider": "opencode", "model": "kimi-k2.7-code" },
       { "provider": "opencode", "model": "beam-free" },
-      { "provider": "openrouter", "model": "google/gemma-4-31b-it:free" },
       { "provider": "gemini", "model": "gemini-3.8-flash" },
       { "provider": "anthropic", "model": "claude-sonnet-5-5" }
     ]

@@ -105,7 +105,9 @@ export async function fetchOpenRouterCatalogue(
     },
   });
   if (!response.ok) {
-    throw new Error(`OpenRouter catalogue request failed: ${response.status} ${response.statusText}`);
+    throw new Error(
+      `OpenRouter catalogue request failed: ${response.status} ${response.statusText}`,
+    );
   }
   const json = (await response.json()) as unknown;
   return validateCatalogue(json);
@@ -146,7 +148,9 @@ export async function fetchOpenRouterEndpoints(
     },
   );
   if (!response.ok) {
-    throw new Error(`OpenRouter endpoints request failed: ${response.status} ${response.statusText}`);
+    throw new Error(
+      `OpenRouter endpoints request failed: ${response.status} ${response.statusText}`,
+    );
   }
   const json = (await response.json()) as unknown;
   return validateEndpoints(json);
@@ -259,7 +263,8 @@ export function filterByPrivacy(
   for (const [provider, endpoints] of endpointsByProvider) {
     const eligible = endpoints.filter((ep) => {
       if (ep.dataPolicy === "zdr") return true;
-      if (ep.dataPolicy === "safety_retention" && authorizedGemmaModels.has(ep.modelId)) return true;
+      if (ep.dataPolicy === "safety_retention" && authorizedGemmaModels.has(ep.modelId))
+        return true;
       return false;
     });
     if (eligible.length > 0) {

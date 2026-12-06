@@ -14,7 +14,6 @@ import { evaluationFixtures } from "./evaluation-fixtures.js";
 import { evaluationFixtureSetVersion, evaluationFixturesV2 } from "./evaluation-fixtures-v2.js";
 import {
   candidateCatalogue,
-  candidateProvider,
   describeEvaluationError,
   eligibility,
   evaluationDiscoverySchema,
@@ -26,7 +25,7 @@ import {
 } from "./model-evaluation.js";
 import { estimateEvaluationPlan, tokenBound } from "./evaluation-plan.js";
 import { buildEvaluationReport } from "./evaluation-report.js";
-import { openRouterProviderPreferences } from "../providers/model-policy.js";
+import { findCandidate, openRouterProviderPreferences } from "../providers/model-policy.js";
 import type { TaskTier } from "../providers/model-catalogue.js";
 
 const SYSTEM_PROMPT =
@@ -38,17 +37,57 @@ function outputLimit(models: GoModel[], id: string): number | undefined {
   return typeof limit?.output === "number" ? limit.output : undefined;
 }
 
+const EVALUATION_PROVIDERS = ["opencode", "openrouter"] as const;
+
+function candidateKey(candidate: Candidate): string {
+  return `${candidate.provider}:${candidate.id}`;
+}
+
+// Select candidates by bare model ID or provider-qualified <provider>:<model>.
+// A bare ID shared across providers is rejected as ambiguous so evaluation
+// results cannot be attributed to the wrong provider.
+function selectCandidates(tokens: string[] | undefined, tier: TaskTier): Candidate[] {
+  const tierCandidates = candidateCatalogue.candidates.filter((candidate) =>
+    candidate.tiers.includes(tier),
+  );
+  if (!tokens) return tierCandidates;
+  if (new Set(tokens).size !== tokens.length) throw new Error("Duplicate candidate");
+  const selected = tokens.map((token) => {
+    const provider = EVALUATION_PROVIDERS.find((value) => token.startsWith(`${value}:`));
+    const model = provider ? token.slice(provider.length + 1) : token;
+    if (provider) {
+      const candidate = findCandidate(provider, model);
+      if (!candidate || !candidate.tiers.includes(tier))
+        throw new Error(`Unknown candidate ${token} for tier ${tier}`);
+      return candidate;
+    }
+    const matches = tierCandidates.filter((candidate) => candidate.id === model);
+    if (!matches.length) throw new Error(`Unknown candidate ${token} for tier ${tier}`);
+    if (matches.length > 1)
+      throw new Error(
+        `Ambiguous candidate ${model}; select opencode:${model} or openrouter:${model}`,
+      );
+    return matches[0]!;
+  });
+  if (new Set(selected.map(candidateKey)).size !== selected.length)
+    throw new Error("Duplicate candidate");
+  return selected;
+}
+
 // Check if an OpenRouter model has at least one ZDR endpoint available.
 // Uses documented OpenRouter endpoint privacy metadata (data_policy field).
 // Does NOT infer ZDR status from endpoint names or tags containing "zdr".
 async function checkOpenRouterZdrEndpoint(modelId: string, apiKey: string): Promise<boolean> {
   try {
-    const response = await fetch(`https://openrouter.ai/api/v1/models/${encodeURIComponent(modelId)}/endpoints`, {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
+    const response = await fetch(
+      `https://openrouter.ai/api/v1/models/${encodeURIComponent(modelId)}/endpoints`,
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
       },
-    });
+    );
     if (!response.ok) return false;
     const data = await response.json();
     const endpoints = data.data?.endpoints ?? [];
@@ -130,18 +169,8 @@ async function run() {
   const maxTotalTokens = Number(values["max-total-tokens"] ?? 120_000);
   if (!Number.isInteger(maxTotalTokens) || maxTotalTokens < 1_000 || maxTotalTokens > 2_000_000)
     throw new Error("Use --max-total-tokens 1000–2000000");
-  const ids = values.models?.split(",");
-  if (
-    ids &&
-    (new Set(ids).size !== ids.length ||
-      ids.some((id) => !candidateCatalogue.candidates.some((c) => c.id === id)))
-  )
-    throw new Error("Unknown or duplicate candidate");
-  const candidates = candidateCatalogue.candidates.filter(
-    (c) => c.tiers.includes(tier) && (!ids || ids.includes(c.id)),
-  );
-  if (!candidates.length || (ids && candidates.length !== ids.length))
-    throw new Error("Candidate not approved for requested evaluation tier");
+  const candidates = selectCandidates(values.models?.split(","), tier);
+  if (!candidates.length) throw new Error("Candidate not approved for requested evaluation tier");
   const fixtures = allFixtures.filter((f) => f.tier === tier);
   const live = values.run && !values.list && !values["dry-run"] && !values.plan;
   if (values.plan && (values.run || values.list || values["dry-run"]))
@@ -150,12 +179,14 @@ async function run() {
     throw new Error("Live runs require --no-extra-usage (owner confirms disabled) and --out");
 
   // Fetch Go catalogue for opencode candidates; OpenRouter candidates don't need it.
-  const opencodeCandidates = candidates.filter((c) => candidateProvider(c.id) === "opencode");
-  const openrouterCandidates = candidates.filter((c) => candidateProvider(c.id) === "openrouter");
+  const opencodeCandidates = candidates.filter((c) => c.provider === "opencode");
+  const openrouterCandidates = candidates.filter((c) => c.provider === "openrouter");
   let catalogue: GoCatalogueRaw;
   let models: ReturnType<typeof normalizeGoModels> = [];
   if (opencodeCandidates.length > 0) {
-    catalogue = live ? await fetchGoCatalogue() : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
+    catalogue = live
+      ? await fetchGoCatalogue()
+      : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
     evaluationDiscoverySchema.parse(catalogue);
     models = normalizeGoModels(catalogue);
   } else if (live) {
@@ -168,6 +199,7 @@ async function run() {
 
   const exclusions = candidates.map((candidate) => ({
     model: candidate.id,
+    provider: candidate.provider,
     exclusions: eligibility(candidate, models),
   }));
 
@@ -326,18 +358,18 @@ async function run() {
   for (let repetition = 0; repetition < repetitions; repetition++) {
     for (const fixture of fixtures) {
       for (const candidate of repetition % 2 ? candidates.slice().reverse() : candidates) {
-        if (stopped.has(candidate.id)) continue;
+        if (stopped.has(candidateKey(candidate))) continue;
         const inputBound = tokenBound(SYSTEM_PROMPT, fixture.prompt);
         const reserve = (inputBound * candidate.input + maxTokens * candidate.output) / 1e6;
         if (
           allowanceUsd + reserve > maxAllowanceUsd ||
           totalTokens + inputBound + maxTokens > maxTotalTokens
         ) {
-          stopped.add(candidate.id);
+          stopped.add(candidateKey(candidate));
           save();
           continue;
         }
-        const provider = candidateProvider(candidate.id) ?? "opencode";
+        const provider = candidate.provider;
         const client = clients.get(provider);
         if (!client) throw new Error(`No client for provider ${provider}`);
         const started = performance.now();
@@ -380,13 +412,14 @@ async function run() {
                     tool_choice: "auto" as const,
                   }
                 : {}),
-              ...(Object.keys(providerPrefs).length > 0 ? { provider: providerPrefs } : {}),
+              ...(Object.keys(providerPrefs).length > 0 ? providerPrefs : {}),
             },
             { headers: { "x-opencode-session": `dr-watson-eval-${randomUUID()}` } },
           );
           const choice = response.choices[0];
           result = {
             model: candidate.id,
+            provider: candidate.provider,
             fixture: fixture.id,
             repetition,
             latencyMs: performance.now() - started,
@@ -413,6 +446,7 @@ async function run() {
           // Never persist arbitrary SDK error bodies/headers, which may contain credentials.
           result = {
             model: candidate.id,
+            provider: candidate.provider,
             fixture: fixture.id,
             repetition,
             latencyMs: performance.now() - started,
@@ -425,12 +459,12 @@ async function run() {
           };
           allowanceUsd += reserve;
           totalTokens += inputBound + maxTokens;
-          stopped.add(candidate.id);
+          stopped.add(candidateKey(candidate));
         }
         results.push(result);
         save();
         console.log(
-          `${candidate.id} ${fixture.id} repetition ${repetition + 1}: ${result.error ?? result.finishReason}`,
+          `${candidate.provider}:${candidate.id} ${fixture.id} repetition ${repetition + 1}: ${result.error ?? result.finishReason}`,
         );
       }
     }

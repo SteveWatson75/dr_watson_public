@@ -39,34 +39,31 @@ describe("task routing", () => {
     ).toBe("standard");
   });
 
-  it("keeps the evaluated cheap route order with explicit OpenRouter models", () => {
+  it("keeps the evaluated cheap route order without unevaluated OpenRouter models", () => {
     expect(modelRoutes("cheap", "auto")).toEqual([
       { provider: "opencode", model: "mimo-v2.6-flash" },
       { provider: "opencode", model: "glm-5.3-flash" },
       { provider: "opencode", model: "deepseek-v4.1-flash" },
       { provider: "opencode", model: "beam-free" },
-      { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
       { provider: "anthropic", model: "claude-haiku-5-5" },
       { provider: "gemini", model: "gemini-3.8-flash" },
       { provider: "ollama" },
     ]);
   });
 
-  it("promotes MiMo V2.6 Pro ahead of DeepSeek Flash on the standard route with explicit OpenRouter models", () => {
+  it("promotes MiMo V2.6 Pro ahead of DeepSeek Flash on the standard route without unevaluated OpenRouter models", () => {
     expect(modelRoutes("standard", "auto")).toEqual([
       { provider: "opencode", model: "mimo-v2.6-pro" },
       { provider: "opencode", model: "deepseek-v4.1-flash" },
       { provider: "opencode", model: "kimi-k2.7-code" },
       { provider: "opencode", model: "beam-free" },
-      { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
-      { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
       { provider: "gemini", model: "gemini-3.8-flash" },
       { provider: "anthropic", model: "claude-sonnet-5-5" },
       { provider: "ollama" },
     ]);
   });
 
-  it("leads the hard route with the evaluated Qwen4 Max, Kimi K3.1 Pro and MiMo pair with explicit OpenRouter model", () => {
+  it("leads the hard route with the evaluated Qwen4 Max, Kimi K3.1 Pro and MiMo pair without unevaluated OpenRouter models", () => {
     expect(modelRoutes("hard", "auto")).toEqual([
       { provider: "opencode", model: "qwen4-max" },
       { provider: "opencode", model: "kimi-k3.1-pro" },
@@ -75,7 +72,6 @@ describe("task routing", () => {
       { provider: "opencode", model: "qwen3.8-max" },
       { provider: "opencode", model: "kimi-k2.7-code" },
       { provider: "opencode", model: "beam-free" },
-      { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
       { provider: "gemini", model: "gemini-3.8-flash" },
       { provider: "anthropic", model: "claude-sonnet-5-5" },
       { provider: "ollama" },

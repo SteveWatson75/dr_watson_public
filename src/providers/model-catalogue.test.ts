@@ -126,17 +126,14 @@ describe("catalogue route equivalence", () => {
         !["crouton-alpha-free", "iceman-contributor-free"].includes(route.model ?? ""),
     );
 
-  it("keeps the cheap order equal to the frozen legacy fixture minus mandatory exclusions, with openrouter/free replaced by explicit models", () => {
-    const legacyCheap = stripMandatoryExclusions(legacyJson.tierRoutes.cheap);
-    const expectedCheap = legacyCheap.flatMap((route): { provider: string; model: string }[] =>
-      route.provider === "openrouter" && route.model === "openrouter/free"
-        ? [{ provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" }]
-        : [{ provider: route.provider, model: route.model! }],
+  it("keeps the cheap order equal to the frozen legacy fixture minus mandatory exclusions and the removed OpenRouter route", () => {
+    const legacyCheap = stripMandatoryExclusions(legacyJson.tierRoutes.cheap).filter(
+      (route) => !(route.provider === "openrouter" && route.model === "openrouter/free"),
     );
-    expect(modelRoutes("cheap", "auto")).toEqual(expectedCheap);
+    expect(modelRoutes("cheap", "auto")).toEqual(legacyCheap);
   });
 
-  it("changes standard only by promoting MiMo V2.6 Pro ahead of DeepSeek Flash, with openrouter/free replaced by explicit models", () => {
+  it("changes standard only by promoting MiMo V2.6 Pro ahead of DeepSeek Flash and removing the OpenRouter route", () => {
     const legacy = stripMandatoryExclusions(legacyJson.tierRoutes.standard) as {
       provider: string;
       model: string;
@@ -148,33 +145,22 @@ describe("catalogue route equivalence", () => {
         expectedStandard.push(legacy[1]!);
       } else if (i === 1) {
         expectedStandard.push(legacy[0]!);
-      } else {
+      } else if (!(route.provider === "openrouter" && route.model === "openrouter/free")) {
         expectedStandard.push(route);
       }
     }
-    const withExplicitModels = expectedStandard.flatMap(
-      (route): { provider: string; model: string }[] =>
-        route.provider === "openrouter" && route.model === "openrouter/free"
-          ? [
-              { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
-              { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
-            ]
-          : [route],
-    );
-    expect(modelRoutes("standard", "auto")).toEqual(withExplicitModels);
+    expect(modelRoutes("standard", "auto")).toEqual(expectedStandard);
   });
 
-  it("changes hard only by adding the evaluated Round 2 leaders ahead of the legacy recovery paths, with openrouter/free replaced by explicit models", () => {
-    const legacyHard = stripMandatoryExclusions(legacyJson.tierRoutes.hard);
+  it("changes hard only by adding the evaluated Round 2 leaders ahead of the legacy recovery paths and removing the OpenRouter route", () => {
+    const legacyHard = stripMandatoryExclusions(legacyJson.tierRoutes.hard).filter(
+      (route) => !(route.provider === "openrouter" && route.model === "openrouter/free"),
+    );
     const expectedHard = [
       { provider: "opencode", model: "qwen4-max" },
       { provider: "opencode", model: "kimi-k3.1-pro" },
       { provider: "opencode", model: "mimo-v2.6-pro" },
-      ...legacyHard.flatMap((route) =>
-        route.provider === "openrouter" && route.model === "openrouter/free"
-          ? [{ provider: "openrouter", model: "google/gemma-4-31b-it:free" }]
-          : [route],
-      ),
+      ...legacyHard,
     ];
     expect(modelRoutes("hard", "auto")).toEqual(expectedHard);
   });
@@ -193,7 +179,7 @@ describe("catalogue route equivalence", () => {
       { provider: "ollama" },
     ]);
     expect(modelRoutes("cheap", "openrouter")).toEqual([
-      { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
+      { provider: "openrouter" },
       { provider: "ollama" },
     ]);
     expect(modelRoutes("hard", "ollama")).toEqual([{ provider: "ollama" }]);
@@ -212,7 +198,10 @@ describe("catalogue pricing equivalence", () => {
     // openrouter default model changed from openrouter/free to google/gemma-4-26b-a4b-it:free
     expect(providerDefaults).toEqual({
       ...legacyDefaults,
-      openrouter: { model: "google/gemma-4-26b-a4b-it:free", baseUrl: "https://openrouter.ai/api/v1" },
+      openrouter: {
+        model: "google/gemma-4-26b-a4b-it:free",
+        baseUrl: "https://openrouter.ai/api/v1",
+      },
     });
   });
 
@@ -242,10 +231,7 @@ describe("catalogue pricing equivalence", () => {
       expect(estimatedCost("opencode", model, 1_000_000, 1_000_000)).toBe(0);
     }
     // New explicit OpenRouter free models (zero cash price).
-    for (const model of [
-      "google/gemma-4-26b-a4b-it:free",
-      "google/gemma-4-31b-it:free",
-    ]) {
+    for (const model of ["google/gemma-4-26b-a4b-it:free", "google/gemma-4-31b-it:free"]) {
       expect(MODEL_PRICING[`openrouter:${model}`]).toEqual({ input: 0, output: 0 });
       expect(estimatedCost("openrouter", model, 1_000_000, 1_000_000)).toBe(0);
     }

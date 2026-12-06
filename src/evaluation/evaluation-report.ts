@@ -48,7 +48,15 @@ const manifestSchema = z
       .min(1),
     candidateCatalogue: candidateCatalogueSchema,
     plan: z
-      .array(z.object({ model: z.string().min(1), exclusions: z.array(z.string()) }).strict())
+      .array(
+        z
+          .object({
+            model: z.string().min(1),
+            provider: z.enum(["opencode", "openrouter"]).optional(),
+            exclusions: z.array(z.string()),
+          })
+          .strict(),
+      )
       .min(1),
     results: z.array(resultSchema),
   })
@@ -101,24 +109,37 @@ export function buildEvaluationReport(rawReports: unknown[]) {
     }
     const planned = new Set<string>();
     for (const entry of report.plan) {
+      const entryKey = entry.provider ? `${entry.provider}:${entry.model}` : entry.model;
       const candidate = report.candidateCatalogue.candidates.find(
-        (candidate) => candidate.id === entry.model,
+        (candidate) =>
+          candidate.id === entry.model &&
+          (entry.provider === undefined || candidate.provider === entry.provider),
       );
       if (
         !candidate ||
         !candidate.tiers.includes(report.tier) ||
-        planned.has(entry.model) ||
-        candidates.some((candidate) => candidate.id === entry.model)
+        planned.has(entryKey) ||
+        candidates.some((candidate) =>
+          entry.provider
+            ? `${candidate.provider}:${candidate.id}` === entryKey
+            : candidate.id === entryKey,
+        )
       )
         throw new Error("Inconsistent candidate snapshot/plan");
-      planned.add(entry.model);
+      planned.add(entryKey);
       candidates.push(candidate);
     }
     const observations = new Set<string>();
     for (const result of report.results) {
-      const key = JSON.stringify([result.model, result.fixture, result.repetition]);
+      const resultKey = result.provider ? `${result.provider}:${result.model}` : result.model;
+      const key = JSON.stringify([
+        result.provider ?? null,
+        result.model,
+        result.fixture,
+        result.repetition,
+      ]);
       if (
-        !planned.has(result.model) ||
+        !planned.has(resultKey) ||
         !fixtures.has(result.fixture) ||
         result.repetition >= report.repetitions ||
         observations.has(key)

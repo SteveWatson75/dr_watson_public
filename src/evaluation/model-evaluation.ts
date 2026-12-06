@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   candidateCatalogue,
-  candidateProvider,
   privacyApprovalExpired,
   type Candidate,
 } from "../providers/model-policy.js";
@@ -12,7 +11,6 @@ import type { GoModel } from "../providers/opencode-models.js";
 export {
   candidateCatalogue,
   candidateCatalogueSchema,
-  candidateProvider,
   type Candidate,
 } from "../providers/model-policy.js";
 
@@ -42,10 +40,12 @@ export const evaluationDiscoverySchema = z
 
 export function eligibility(candidate: Candidate, models: GoModel[], now = new Date()): string[] {
   const reasons: string[] = [];
-  const provider = candidateProvider(candidate.id) ?? "opencode";
+  const provider = candidate.provider;
   // Use per-candidate evidenceCheckedAt for independent freshness tracking.
   // Falls back to catalogue checkedAt for backward compatibility.
-  const evidenceDate = candidate.evidenceCheckedAt ? Date.parse(candidate.evidenceCheckedAt) : Date.parse(candidateCatalogue.checkedAt);
+  const evidenceDate = candidate.evidenceCheckedAt
+    ? Date.parse(candidate.evidenceCheckedAt)
+    : Date.parse(candidateCatalogue.checkedAt);
   const age = now.getTime() - evidenceDate;
   if (age < 0) reasons.push("privacy evidence needs refresh");
   if (age > 30 * 86400_000) reasons.push("privacy evidence needs refresh");
@@ -57,7 +57,8 @@ export function eligibility(candidate: Candidate, models: GoModel[], now = new D
   // existing privacy requirements. Unknown retention is not authorized by a generic expiry date.
   const isAuthorizedGemma =
     provider === "openrouter" &&
-    (candidate.id === "google/gemma-4-26b-a4b-it:free" || candidate.id === "google/gemma-4-31b-it:free") &&
+    (candidate.id === "google/gemma-4-26b-a4b-it:free" ||
+      candidate.id === "google/gemma-4-31b-it:free") &&
     candidate.training === "not-used" &&
     candidate.privacyValidThrough &&
     !privacyApprovalExpired(candidate, now);
@@ -78,6 +79,9 @@ export function eligibility(candidate: Candidate, models: GoModel[], now = new D
 export const resultSchema = z
   .object({
     model: z.string().min(1),
+    // Provider attribution keeps identical model IDs on different providers
+    // distinct. Optional for backward compatibility with historical manifests.
+    provider: z.enum(["opencode", "openrouter"]).optional(),
     fixture: z.string().min(1),
     repetition: z.number().int().nonnegative(),
     latencyMs: z.number().finite().nonnegative(),
@@ -196,7 +200,13 @@ function collectObservations(
   return fixtures.flatMap((fixture) =>
     Array.from({ length: repetitions }, (_, repetition) => {
       const rows = results.filter(
-        (r) => r.model === candidate.id && r.fixture === fixture.id && r.repetition === repetition,
+        (r) =>
+          r.model === candidate.id &&
+          // New results carry provider; historical results without it remain
+          // readable and are matched by model ID only.
+          (r.provider === undefined || r.provider === candidate.provider) &&
+          r.fixture === fixture.id &&
+          r.repetition === repetition,
       );
       const parsed = rows.length === 1 ? resultSchema.safeParse(rows[0]) : undefined;
       const result = parsed?.success ? parsed.data : undefined;
@@ -272,6 +282,7 @@ export function summarize(
   };
   return {
     model: candidate.id,
+    provider: candidate.provider,
     components,
     score: Object.entries(weights).reduce(
       (sum, [key, weight]) => sum + components[key as keyof typeof components] * weight * 100,
@@ -358,6 +369,7 @@ export function summarizeV2(
   const apiCompatible = complete && components.tool === 1;
   return {
     model: candidate.id,
+    provider: candidate.provider,
     scoringVersion: EVALUATION_SCORING_VERSION,
     components,
     quality: { sampleSize: usable.length, toolSampleSize: toolScores.length },

@@ -84,7 +84,7 @@ Automatic selection uses simple local task rules:
 | `standard` | Implementation, multi-file changes, repo analysis, debugging, long coding tasks |
 | `hard` | Architecture, difficult debugging, code/PR review |
 
-Use `/tier cheap`, `/tier standard`, `/tier hard`, or `/tier auto` to control the tier for subsequent prompts. On provider failure, automatic routing tries the remaining Go models in the selected tier, then other configured providers (including explicit OpenRouter free models), and finally Ollama. Missing keys are skipped. Errors unrelated to provider availability stop the run. Code-review requests route to `hard` automatically.
+Use `/tier cheap`, `/tier standard`, `/tier hard`, or `/tier auto` to control the tier for subsequent prompts. On provider failure, automatic routing tries the remaining Go models in the selected tier, then other configured providers, and finally Ollama. Missing keys are skipped. Errors unrelated to provider availability stop the run. Code-review requests route to `hard` automatically.
 
 Exact model identities and fallback order live only in `config/models.json`.
 Routes change through evaluated, owner-reviewed edits, never discovery or ranking.
@@ -97,17 +97,11 @@ Use `/provider ollama` to stay local, `/provider anthropic` or `/provider gemini
 
 ### OpenRouter explicit model selection
 
-Dr Watson uses explicitly selected, evaluated OpenRouter free models instead of the unrestricted `openrouter/free` router. Approved models are listed in `config/models.json` with zero-cost pricing entries and appear in the automatic tier routes after the OpenCode Go models. **The authoritative model list is `config/models.json`; the table below is a snapshot and may lag behind configuration changes.**
+Dr Watson no longer uses the unrestricted `openrouter/free` router. **No OpenRouter model is currently approved for automatic tier routing:** none has demonstrated successful live evaluation results. Candidate entries, zero-cost pricing and shared privacy metadata remain in configuration for a separate evaluation and owner-review step; candidate eligibility is not routing approval.
 
-| Tier | Models |
-| --- | --- |
-| `cheap` | `recursive/flint-v1.1:free`, `google/gemma-4-26b-a4b-it:free` |
-| `standard` | `recursive/flint-v1.1:free`, `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free` |
-| `hard` | `google/gemma-4-31b-it:free` |
+OpenRouter remains available for explicit manual selection, subject to the privacy and budget policy enforced at request time. A route is skipped when privacy evidence is missing, blocked, expired, or lacks acceptable training and retention terms; only the owner-authorized Google Gemma free models may use Safety Retention, and only while their approval is valid. **Open-weight licensing does not establish inference-provider privacy.** The `openrouter/free` router has not been restored.
 
-These models were selected based on evaluation evidence (tool support, structured output, reasoning capabilities) and privacy posture. **Open-weight licensing does not establish inference-provider privacy.** Each model's endpoints were verified for Zero Data Retention (ZDR) or Safety Retention status via the OpenRouter API. The `openrouter/free` router has been removed from automatic routing to ensure deterministic model selection and prevent silent fallback to unsuitable models.
-
-To manually select an OpenRouter model, use `/provider openrouter` (which uses the first OpenRouter route in the current tier) or set `LLM_PROVIDER=openrouter` and `LLM_MODEL=<model-id>` in `.env`. The `OPENROUTER_API_KEY` must be configured in `.env` for OpenRouter routes to be available.
+To manually select an OpenRouter model, set `LLM_PROVIDER=openrouter` and `LLM_MODEL=<model-id>` in `.env`. The `OPENROUTER_API_KEY` must be configured for OpenRouter routes to be available. Model discovery, capability verification and live evaluation will be completed in a separate change.
 
 ### Model status definitions
 

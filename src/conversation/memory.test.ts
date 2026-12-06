@@ -457,7 +457,9 @@ describe("MemoryStore", () => {
       // Verify actual_model is stored and retrievable
       const reopened = new DatabaseSync(path);
       try {
-        const rows = reopened.prepare("SELECT model, actual_model FROM model_usage ORDER BY id").all() as Array<{ model: string; actual_model: string | null }>;
+        const rows = reopened
+          .prepare("SELECT model, actual_model FROM model_usage ORDER BY id")
+          .all() as Array<{ model: string; actual_model: string | null }>;
         expect(rows).toEqual([
           { model: "mimo-v2.6-flash", actual_model: null }, // Historical record has NULL actual_model
           { model: "mimo-v2.6-pro", actual_model: "openrouter/recursive/flint-v1.1:free" }, // New record has actual_model
@@ -497,7 +499,9 @@ describe("MemoryStore", () => {
     });
 
     // Verify the column exists by querying the same database connection
-    const columns = store["db"].prepare("PRAGMA table_info(model_usage)").all() as Array<{ name: string }>;
+    const columns = store["db"].prepare("PRAGMA table_info(model_usage)").all() as Array<{
+      name: string;
+    }>;
     expect(columns.some((c) => c.name === "actual_model")).toBe(true);
   });
 });

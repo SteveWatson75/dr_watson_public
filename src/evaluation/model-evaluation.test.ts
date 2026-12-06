@@ -3,7 +3,6 @@ import { evaluationFixtures } from "./evaluation-fixtures.js";
 import {
   candidateCatalogue,
   candidateCatalogueSchema,
-  candidateProvider,
   describeEvaluationError,
   eligibility,
   evaluationDiscoverySchema,
@@ -12,6 +11,7 @@ import {
   scoreResult,
   summarize,
   weights,
+  type Candidate,
   type EvaluationResult,
 } from "./model-evaluation.js";
 import { normalizeGoModels } from "../providers/opencode-models.js";
@@ -147,9 +147,13 @@ describe("evaluation eligibility and catalogues", () => {
       (c) => c.provider === "openrouter" && c.privacyValidThrough,
     );
     if (openrouterWithExpiry && openrouterWithExpiry.privacyValidThrough) {
-      const expiredDate = new Date(Date.parse(openrouterWithExpiry.privacyValidThrough) + 86400_000);
+      const expiredDate = new Date(
+        Date.parse(openrouterWithExpiry.privacyValidThrough) + 86400_000,
+      );
       // Ensure test date is after catalogue checkedAt to avoid future-dated catalogue check
-      const testDate = new Date(Math.max(expiredDate.getTime(), catalogueCheckedAt.getTime() + 86400_000));
+      const testDate = new Date(
+        Math.max(expiredDate.getTime(), catalogueCheckedAt.getTime() + 86400_000),
+      );
       expect(eligibility(openrouterWithExpiry, models, testDate)).toContain(
         "privacy agreement expired",
       );
@@ -180,16 +184,57 @@ describe("evaluation eligibility and catalogues", () => {
     );
   });
 
-  it("enforces provider-specific lookup via findCandidate: identical model IDs require provider context", () => {
-    // Verify findCandidate requires provider to disambiguate
-    const opencodeModel = findCandidate("opencode", "mimo-v2.6-pro");
-    const openrouterModel = findCandidate("openrouter", "mimo-v2.6-pro");
-    expect(opencodeModel).toBeDefined();
-    expect(opencodeModel?.provider).toBe("opencode");
-    expect(openrouterModel).toBeUndefined(); // No OpenRouter model with this ID exists
+  it("enforces provider-specific policy lookup for identical model IDs", () => {
+    const sharedId = "shared/model-id";
+    const now = new Date("2026-12-05T12:00:00Z");
+    const opencodeCandidate: Candidate = {
+      id: sharedId,
+      provider: "opencode",
+      tiers: ["cheap"],
+      training: "not-used",
+      retentionDays: 0,
+      restrictions: "OpenCode reviewed policy",
+      evidenceCheckedAt: "2026-11-16",
+      input: 0,
+      output: 0,
+    };
+    const openrouterCandidate: Candidate = {
+      id: sharedId,
+      provider: "openrouter",
+      tiers: ["cheap"],
+      training: "not-used",
+      retentionDays: null,
+      restrictions: "OpenRouter retention unknown",
+      evidenceCheckedAt: "2026-12-05",
+      input: 0,
+      output: 0,
+    };
+    candidateCatalogue.candidates.push(opencodeCandidate, openrouterCandidate);
+    try {
+      // findCandidate disambiguates identical model IDs by provider.
+      expect(findCandidate("opencode", sharedId)).toBe(opencodeCandidate);
+      expect(findCandidate("openrouter", sharedId)).toBe(openrouterCandidate);
 
-    // Legacy candidateProvider returns first match (backward compatibility)
-    expect(candidateProvider("mimo-v2.6-pro")).toBe("opencode");
+      // Eligibility follows candidate.provider: OpenCode needs Go catalogue
+      // presence, OpenRouter does not and applies its own retention policy.
+      expect(eligibility(opencodeCandidate, [], now)).toContain("absent from current Go catalogue");
+      expect(eligibility(openrouterCandidate, [], now)).not.toContain(
+        "absent from current Go catalogue",
+      );
+      expect(eligibility(openrouterCandidate, [], now)).toContain("unknown retention");
+      expect(eligibility(opencodeCandidate, [{ ...models[0]!, id: sharedId }], now)).toEqual([]);
+
+      // Production policy lookup uses the requested provider, never a global ID
+      // match, so an OpenCode approval cannot authorize the OpenRouter entry.
+      expect(productionPrivacyEligibility("opencode", sharedId, now).eligible).toBe(true);
+      expect(productionPrivacyEligibility("openrouter", sharedId, now)).toMatchObject({
+        eligible: false,
+        reviewed: true,
+        reason: "retention policy is unknown or unauthorized",
+      });
+    } finally {
+      candidateCatalogue.candidates.splice(-2);
+    }
   });
 
   it("productionPrivacyEligibility requires provider and rejects cross-provider authorization", () => {
@@ -199,24 +244,28 @@ describe("evaluation eligibility and catalogues", () => {
       reviewed: true,
     });
 
-    // Same model ID on OpenRouter (if it existed) would be a different policy entry
-    // Since no OpenRouter entry exists for this ID, it's treated as unreviewed manual model
+    // OpenRouter has no reviewed policy for this ID, so it fails closed rather
+    // than inheriting the OpenCode approval.
     expect(productionPrivacyEligibility("openrouter", "mimo-v2.6-pro")).toEqual({
-      eligible: true,
+      eligible: false,
       reviewed: false,
+      reason: "has no reviewed OpenRouter privacy policy",
     });
 
     // DeepSeek on OpenCode: expired privacy approval
-    expect(productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-12-01"))).toEqual({
+    expect(
+      productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-12-01")),
+    ).toEqual({
       eligible: false,
       reviewed: true,
       reason: "privacy approval expired after 2026-11-30",
     });
 
-    // DeepSeek on OpenRouter (no such entry): unreviewed, not privacy-approved
+    // DeepSeek on OpenRouter (no such entry): unreviewed and blocked.
     expect(productionPrivacyEligibility("openrouter", "deepseek-v4-pro")).toEqual({
-      eligible: true,
+      eligible: false,
       reviewed: false,
+      reason: "has no reviewed OpenRouter privacy policy",
     });
   });
 
@@ -240,7 +289,9 @@ describe("evaluation eligibility and catalogues", () => {
       id: "unauthorized/model:free",
       provider: "openrouter" as const,
     };
-    expect(eligibility(unauthorizedWithExpiry, models, catalogueCheckedAt)).toContain("unknown retention");
+    expect(eligibility(unauthorizedWithExpiry, models, catalogueCheckedAt)).toContain(
+      "unknown retention",
+    );
 
     // Unauthorized OpenRouter model with training=unknown: should be rejected
     const unauthorizedTraining = {
@@ -249,7 +300,9 @@ describe("evaluation eligibility and catalogues", () => {
       provider: "openrouter" as const,
       training: "unknown" as const,
     };
-    expect(eligibility(unauthorizedTraining, models, catalogueCheckedAt)).toContain("training prohibited or unknown");
+    expect(eligibility(unauthorizedTraining, models, catalogueCheckedAt)).toContain(
+      "training prohibited or unknown",
+    );
 
     // Other OpenRouter candidates with retentionDays=null remain excluded
     const flint = candidateCatalogue.candidates.find((c) => c.id === "recursive/flint-v1.1:free")!;
@@ -267,24 +320,31 @@ describe("evaluation eligibility and catalogues", () => {
       (c) => c.provider === "openrouter" && c.id === "google/gemma-4-26b-a4b-it:free",
     )!;
 
-    // Both have evidenceCheckedAt = 2026-12-05 initially
-    expect(opencodeCandidate.evidenceCheckedAt).toBe("2026-12-05");
+    // OpenCode evidence keeps its historical 2026-11-16 date; OpenRouter was
+    // independently verified on 2026-12-05.
+    expect(opencodeCandidate.evidenceCheckedAt).toBe("2026-11-16");
     expect(openrouterCandidate.evidenceCheckedAt).toBe("2026-12-05");
 
     // Simulate updating OpenRouter evidence to a later date (e.g., 2027-01-05)
-    // while OpenCode evidence remains at 2026-12-05
+    // while OpenCode evidence remains at 2026-11-16
     const updatedOpenRouterCandidate = { ...openrouterCandidate, evidenceCheckedAt: "2027-01-05" };
-    const futureDate = new Date("2027-01-10"); // 5 days after OpenRouter update, 36 days after OpenCode
+    const futureDate = new Date("2027-01-10"); // 5 days after OpenRouter update, 55 days after OpenCode
 
     // OpenRouter candidate with updated evidence: fresh (5 days old)
-    expect(eligibility(updatedOpenRouterCandidate, models, futureDate)).not.toContain("privacy evidence needs refresh");
+    expect(eligibility(updatedOpenRouterCandidate, models, futureDate)).not.toContain(
+      "privacy evidence needs refresh",
+    );
 
-    // OpenCode candidate with old evidence: stale (36 days old, >30 days)
-    expect(eligibility(opencodeCandidate, models, futureDate)).toContain("privacy evidence needs refresh");
+    // OpenCode candidate with old evidence: stale (55 days old, >30 days)
+    expect(eligibility(opencodeCandidate, models, futureDate)).toContain(
+      "privacy evidence needs refresh",
+    );
 
     // Future-dated evidence should be rejected for both
     const futureEvidenceCandidate = { ...opencodeCandidate, evidenceCheckedAt: "2027-02-01" };
-    expect(eligibility(futureEvidenceCandidate, models, new Date("2027-01-15"))).toContain("privacy evidence needs refresh");
+    expect(eligibility(futureEvidenceCandidate, models, new Date("2027-01-15"))).toContain(
+      "privacy evidence needs refresh",
+    );
   });
 
   it("falls back to catalogue checkedAt when evidenceCheckedAt is missing", () => {
@@ -295,10 +355,14 @@ describe("evaluation eligibility and catalogues", () => {
     };
     // Should use catalogue checkedAt (2026-12-05) for freshness check
     const futureDate = new Date("2026-12-15");
-    expect(eligibility(candidateWithoutEvidenceDate, models, futureDate)).not.toContain("privacy evidence needs refresh");
+    expect(eligibility(candidateWithoutEvidenceDate, models, futureDate)).not.toContain(
+      "privacy evidence needs refresh",
+    );
 
     const staleDate = new Date("2027-01-10");
-    expect(eligibility(candidateWithoutEvidenceDate, models, staleDate)).toContain("privacy evidence needs refresh");
+    expect(eligibility(candidateWithoutEvidenceDate, models, staleDate)).toContain(
+      "privacy evidence needs refresh",
+    );
   });
   it("rejects malformed or duplicate discovery instead of normalizing invalid identities", () => {
     expect(evaluationDiscoverySchema.safeParse(discovery).success).toBe(true);

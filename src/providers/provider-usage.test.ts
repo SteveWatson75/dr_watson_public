@@ -459,7 +459,11 @@ describe("guardedModel usage reporting", () => {
           endpoints: {
             total: 1,
             available: [
-              { provider: "Google AI Studio", model: "google/gemma-4-26b-a4b-it:free", selected: true },
+              {
+                provider: "Google AI Studio",
+                model: "google/gemma-4-26b-a4b-it:free",
+                selected: true,
+              },
             ],
           },
         },

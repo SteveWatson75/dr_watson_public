@@ -172,6 +172,35 @@ describe("conditional version 2 reporting", () => {
     expect(summary.review).toBe(true);
   });
 
+  it("attributes results to the correct provider when model IDs are identical", () => {
+    const sharedId = "shared/model-id";
+    const opencodeCandidate = { ...candidate, id: sharedId, provider: "opencode" as const };
+    const openrouterCandidate = { ...candidate, id: sharedId, provider: "openrouter" as const };
+    const results: EvaluationResult[] = [
+      result(text, 0, { model: sharedId, provider: "opencode" }),
+      result(text, 0, {
+        model: sharedId,
+        provider: "openrouter",
+        inputTokens: null,
+        outputTokens: null,
+        content: "",
+        toolCalls: [],
+        finishReason: "error",
+        error: "timeout",
+      }),
+    ];
+
+    const opencodeSummary = summarizeV2(opencodeCandidate, [text], results, 1);
+    expect(opencodeSummary.model).toBe(sharedId);
+    expect(opencodeSummary.quality.sampleSize).toBe(1);
+    expect(opencodeSummary.outcomes).toMatchObject({ usable: 1, timeouts: 0, missing: 0 });
+
+    const openrouterSummary = summarizeV2(openrouterCandidate, [text], results, 1);
+    expect(openrouterSummary.model).toBe(sharedId);
+    expect(openrouterSummary.quality.sampleSize).toBe(0);
+    expect(openrouterSummary.outcomes).toMatchObject({ usable: 0, timeouts: 1, missing: 0 });
+  });
+
   it("sorts incomplete or unqualified evidence below qualified evidence", () => {
     const rows = [
       { model: "incomplete", score: 99, allowanceUsd: 0, qualifiedForRouting: false },

@@ -54,14 +54,18 @@ export function privacyApprovalExpired(
 }
 
 // Find candidate by provider:model combination. Returns undefined if not found.
-export function findCandidate(provider: "opencode" | "openrouter", model: string): Candidate | undefined {
+export function findCandidate(
+  provider: "opencode" | "openrouter",
+  model: string,
+): Candidate | undefined {
   return candidateCatalogue.candidates.find(
     (candidate) => candidate.provider === provider && candidate.id === model,
   );
 }
 
-// Production preserves manual models outside this reviewed table; callers must
-// surface that unreviewed status, not present it as privacy approval. Evaluation
+// Production preserves OpenCode manual models outside this reviewed table;
+// callers must surface that unreviewed status, not present it as privacy
+// approval. OpenRouter fails closed without reviewed evidence. Evaluation
 // eligibility remains stricter and separately requires reviewed evidence.
 export function productionPrivacyEligibility(
   provider: "opencode" | "openrouter",
@@ -73,7 +77,20 @@ export function productionPrivacyEligibility(
   reason?: string;
 } {
   const policy = findCandidate(provider, model);
-  if (!policy) return { eligible: true, reviewed: false };
+  if (!policy) {
+    // OpenCode preserves the explicit manual-model path; it is allowed with a
+    // warning because the model is not privacy-approved. OpenRouter candidates
+    // fail closed: without reviewed training/retention evidence there is no
+    // privacy policy to enforce.
+    if (provider === "openrouter") {
+      return {
+        eligible: false,
+        reviewed: false,
+        reason: "has no reviewed OpenRouter privacy policy",
+      };
+    }
+    return { eligible: true, reviewed: false };
+  }
   if (policy.training === "yes")
     return { eligible: false, reviewed: true, reason: "requires training on request data" };
   if (policy.blocked)
@@ -89,14 +106,26 @@ export function productionPrivacyEligibility(
       reason: `privacy approval expired after ${policy.privacyValidThrough}`,
     };
   }
+  if (provider === "openrouter") {
+    if (policy.training !== "not-used") {
+      return {
+        eligible: false,
+        reviewed: true,
+        reason: "training on request data is unknown",
+      };
+    }
+    // The owner explicitly authorized Safety Retention for the verified Google
+    // Gemma free endpoints. Every other OpenRouter candidate needs a known
+    // retention policy (ZDR) to remain eligible.
+    if (policy.retentionDays === null && !isAuthorizedGemmaModel(policy.id)) {
+      return {
+        eligible: false,
+        reviewed: true,
+        reason: "retention policy is unknown or unauthorized",
+      };
+    }
+  }
   return { eligible: true, reviewed: true };
-}
-
-export function candidateProvider(model: string): "opencode" | "openrouter" | undefined {
-  // Legacy function for backward compatibility - returns first match
-  // Callers should migrate to findCandidate with explicit provider
-  const policy = candidateCatalogue.candidates.find((candidate) => candidate.id === model);
-  return policy?.provider;
 }
 
 // Centralized OpenRouter provider preferences for privacy and pricing enforcement.

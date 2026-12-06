@@ -125,7 +125,9 @@ function setupMockFetch(responses: Map<string, any>) {
   const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     // Sort patterns by length (longest first) to match more specific patterns first
-    const sortedPatterns = Array.from(responses.entries()).sort((a, b) => b[0].length - a[0].length);
+    const sortedPatterns = Array.from(responses.entries()).sort(
+      (a, b) => b[0].length - a[0].length,
+    );
     for (const [pattern, response] of sortedPatterns) {
       if (url.includes(pattern)) {
         return new Response(JSON.stringify(response), {
@@ -154,7 +156,9 @@ describe("OpenRouter discovery", () => {
   });
 
   it("fetchOpenRouterEndpoints validates response structure", async () => {
-    const fetch = setupMockFetch(new Map([["/models/google%2Fgemma-4-26b-a4b-it%3Afree/endpoints", mockGemmaEndpoints]]));
+    const fetch = setupMockFetch(
+      new Map([["/models/google%2Fgemma-4-26b-a4b-it%3Afree/endpoints", mockGemmaEndpoints]]),
+    );
     const endpoints = await fetchOpenRouterEndpoints("google/gemma-4-26b-a4b-it:free");
     expect(endpoints).toHaveLength(1);
     expect(endpoints[0]!.provider_name).toBe("Google AI Studio");
@@ -323,9 +327,21 @@ describe("OpenRouter discovery", () => {
       object: "list",
       data: {
         endpoints: [
-          { ...mockNemotronEndpoints.data.endpoints[0], model_name: "provider2/model-a:free", provider_name: "Provider2" },
-          { ...mockNemotronEndpoints.data.endpoints[0], model_name: "provider2/model-b:free", provider_name: "Provider2" },
-          { ...mockNemotronEndpoints.data.endpoints[0], model_name: "provider3/model:free", provider_name: "Provider3" },
+          {
+            ...mockNemotronEndpoints.data.endpoints[0],
+            model_name: "provider2/model-a:free",
+            provider_name: "Provider2",
+          },
+          {
+            ...mockNemotronEndpoints.data.endpoints[0],
+            model_name: "provider2/model-b:free",
+            provider_name: "Provider2",
+          },
+          {
+            ...mockNemotronEndpoints.data.endpoints[0],
+            model_name: "provider3/model:free",
+            provider_name: "Provider3",
+          },
         ],
       },
     };
