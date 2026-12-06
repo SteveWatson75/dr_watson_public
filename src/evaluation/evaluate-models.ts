@@ -8,6 +8,7 @@ import {
   GO_MODELS_URL,
   normalizeGoModels,
   type GoModel,
+  type GoCatalogueRaw,
 } from "../providers/opencode-models.js";
 import { evaluationFixtures } from "./evaluation-fixtures.js";
 import { evaluationFixtureSetVersion, evaluationFixturesV2 } from "./evaluation-fixtures-v2.js";
@@ -20,9 +21,11 @@ import {
   rankCandidates,
   summarizeV2,
   type EvaluationResult,
+  type Candidate,
 } from "./model-evaluation.js";
 import { estimateEvaluationPlan, tokenBound } from "./evaluation-plan.js";
 import { buildEvaluationReport } from "./evaluation-report.js";
+import { findCandidate, openRouterProviderPreferences } from "../providers/model-policy.js";
 import type { TaskTier } from "../providers/model-catalogue.js";
 
 const SYSTEM_PROMPT =
@@ -32,6 +35,68 @@ function outputLimit(models: GoModel[], id: string): number | undefined {
   const limit = models.find((model) => model.id === id)?.raw.limit as
     { output?: unknown } | undefined;
   return typeof limit?.output === "number" ? limit.output : undefined;
+}
+
+const EVALUATION_PROVIDERS = ["opencode", "openrouter"] as const;
+
+function candidateKey(candidate: Candidate): string {
+  return `${candidate.provider}:${candidate.id}`;
+}
+
+// Select candidates by bare model ID or provider-qualified <provider>:<model>.
+// A bare ID shared across providers is rejected as ambiguous so evaluation
+// results cannot be attributed to the wrong provider.
+function selectCandidates(tokens: string[] | undefined, tier: TaskTier): Candidate[] {
+  const tierCandidates = candidateCatalogue.candidates.filter((candidate) =>
+    candidate.tiers.includes(tier),
+  );
+  if (!tokens) return tierCandidates;
+  if (new Set(tokens).size !== tokens.length) throw new Error("Duplicate candidate");
+  const selected = tokens.map((token) => {
+    const provider = EVALUATION_PROVIDERS.find((value) => token.startsWith(`${value}:`));
+    const model = provider ? token.slice(provider.length + 1) : token;
+    if (provider) {
+      const candidate = findCandidate(provider, model);
+      if (!candidate || !candidate.tiers.includes(tier))
+        throw new Error(`Unknown candidate ${token} for tier ${tier}`);
+      return candidate;
+    }
+    const matches = tierCandidates.filter((candidate) => candidate.id === model);
+    if (!matches.length) throw new Error(`Unknown candidate ${token} for tier ${tier}`);
+    if (matches.length > 1)
+      throw new Error(
+        `Ambiguous candidate ${model}; select opencode:${model} or openrouter:${model}`,
+      );
+    return matches[0]!;
+  });
+  if (new Set(selected.map(candidateKey)).size !== selected.length)
+    throw new Error("Duplicate candidate");
+  return selected;
+}
+
+// Check if an OpenRouter model has at least one ZDR endpoint available.
+// Uses documented OpenRouter endpoint privacy metadata (data_policy field).
+// Does NOT infer ZDR status from endpoint names or tags containing "zdr".
+async function checkOpenRouterZdrEndpoint(modelId: string, apiKey: string): Promise<boolean> {
+  try {
+    const response = await fetch(
+      `https://openrouter.ai/api/v1/models/${encodeURIComponent(modelId)}/endpoints`,
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+      },
+    );
+    if (!response.ok) return false;
+    const data = await response.json();
+    const endpoints = data.data?.endpoints ?? [];
+    // Check for explicit ZDR data_policy per OpenRouter API documentation.
+    // data_policy values: "zdr" (zero data retention), "safety_retention", "retention_training"
+    return endpoints.some((ep: { data_policy?: string }) => ep.data_policy === "zdr");
+  } catch {
+    return false;
+  }
 }
 
 async function run() {
@@ -104,33 +169,40 @@ async function run() {
   const maxTotalTokens = Number(values["max-total-tokens"] ?? 120_000);
   if (!Number.isInteger(maxTotalTokens) || maxTotalTokens < 1_000 || maxTotalTokens > 2_000_000)
     throw new Error("Use --max-total-tokens 1000–2000000");
-  const ids = values.models?.split(",");
-  if (
-    ids &&
-    (new Set(ids).size !== ids.length ||
-      ids.some((id) => !candidateCatalogue.candidates.some((c) => c.id === id)))
-  )
-    throw new Error("Unknown or duplicate candidate");
-  const candidates = candidateCatalogue.candidates.filter(
-    (c) => c.tiers.includes(tier) && (!ids || ids.includes(c.id)),
-  );
-  if (!candidates.length || (ids && candidates.length !== ids.length))
-    throw new Error("Candidate not approved for requested evaluation tier");
+  const candidates = selectCandidates(values.models?.split(","), tier);
+  if (!candidates.length) throw new Error("Candidate not approved for requested evaluation tier");
   const fixtures = allFixtures.filter((f) => f.tier === tier);
   const live = values.run && !values.list && !values["dry-run"] && !values.plan;
   if (values.plan && (values.run || values.list || values["dry-run"]))
     throw new Error("--plan is offline only and cannot accompany --run/--list/--dry-run");
   if (live && (!values["no-extra-usage"] || !values.out))
     throw new Error("Live runs require --no-extra-usage (owner confirms disabled) and --out");
-  const catalogue = live
-    ? await fetchGoCatalogue()
-    : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
-  evaluationDiscoverySchema.parse(catalogue);
-  const models = normalizeGoModels(catalogue);
+
+  // Fetch Go catalogue for opencode candidates; OpenRouter candidates don't need it.
+  const opencodeCandidates = candidates.filter((c) => c.provider === "opencode");
+  const openrouterCandidates = candidates.filter((c) => c.provider === "openrouter");
+  let catalogue: GoCatalogueRaw;
+  let models: ReturnType<typeof normalizeGoModels> = [];
+  if (opencodeCandidates.length > 0) {
+    catalogue = live
+      ? await fetchGoCatalogue()
+      : JSON.parse(readFileSync(values.catalogue!, "utf8")).raw;
+    evaluationDiscoverySchema.parse(catalogue);
+    models = normalizeGoModels(catalogue);
+  } else if (live) {
+    // OpenRouter-only live evaluation: no Go catalogue needed
+    catalogue = { object: "list", data: [] } as GoCatalogueRaw;
+  } else {
+    // Offline OpenRouter-only: read catalogue file for schema validation but it won't be used
+    catalogue = JSON.parse(readFileSync(values.catalogue!, "utf8")).raw as GoCatalogueRaw;
+  }
+
   const exclusions = candidates.map((candidate) => ({
     model: candidate.id,
+    provider: candidate.provider,
     exclusions: eligibility(candidate, models),
   }));
+
   const estimate = estimateEvaluationPlan(
     candidates,
     fixtures,
@@ -171,15 +243,63 @@ async function run() {
         `${candidate.id} documents an output limit of ${limit}, below --max-tokens ${maxTokens}`,
       );
   }
+
+  // Pre-flight check: verify OpenRouter candidates have ZDR endpoints available
+  // Exception: owner-authorized Gemma free models use Google AI Studio with Safety Retention (authorized 2026-12-05)
+  const authorizedGemmaModels = new Set([
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-4-31b-it:free",
+  ]);
+  const zdrRequiredCandidates = openrouterCandidates.filter(
+    (c) => !authorizedGemmaModels.has(c.id),
+  );
+  if (zdrRequiredCandidates.length > 0) {
+    const openrouterKey = providerApiKey("openrouter");
+    if (!openrouterKey) throw new Error("OPENROUTER_API_KEY not set for ZDR endpoint check");
+    for (const candidate of zdrRequiredCandidates) {
+      const hasZdr = await checkOpenRouterZdrEndpoint(candidate.id, openrouterKey);
+      if (!hasZdr) {
+        throw new Error(
+          `OpenRouter candidate ${candidate.id} has no ZDR endpoint available. ` +
+            `Repository privacy policy requires Zero Data Retention for all OpenRouter routes. ` +
+            `Remove this candidate or verify a ZDR endpoint exists.`,
+        );
+      }
+    }
+  }
+
   const requests = candidates.length * fixtures.length * repetitions;
   if (requests > 100) throw new Error("Maximum 100 requests per invocation");
-  const client = new OpenAI({
-    apiKey: providerApiKey("opencode"),
-    baseURL: providerDefaults.opencode.baseUrl,
-    maxRetries: 0,
-    timeout: timeoutMs,
-    defaultHeaders: { "User-Agent": "dr-watson/0.1.0" },
-  });
+
+  // Create clients per provider
+  const clients = new Map<string, OpenAI>();
+  if (opencodeCandidates.length > 0) {
+    clients.set(
+      "opencode",
+      new OpenAI({
+        apiKey: providerApiKey("opencode"),
+        baseURL: providerDefaults.opencode.baseUrl,
+        maxRetries: 0,
+        timeout: timeoutMs,
+        defaultHeaders: { "User-Agent": "dr-watson/0.1.0" },
+      }),
+    );
+  }
+  if (openrouterCandidates.length > 0) {
+    const openrouterKey = providerApiKey("openrouter");
+    if (!openrouterKey) throw new Error("OPENROUTER_API_KEY not set");
+    clients.set(
+      "openrouter",
+      new OpenAI({
+        apiKey: openrouterKey,
+        baseURL: providerDefaults.openrouter.baseUrl,
+        maxRetries: 0,
+        timeout: timeoutMs,
+        defaultHeaders: { "User-Agent": "dr-watson/0.1.0" },
+      }),
+    );
+  }
+
   const startedAt = new Date().toISOString();
   const results: EvaluationResult[] = [];
   const stopped = new Set<string>();
@@ -192,7 +312,10 @@ async function run() {
     startedAt,
     tier,
     repetitions,
-    endpoint: providerDefaults.opencode.baseUrl,
+    endpoints: {
+      opencode: providerDefaults.opencode.baseUrl,
+      openrouter: providerDefaults.openrouter.baseUrl,
+    },
     environment: { node: process.version, platform: process.platform, arch: process.arch },
     settings: {
       maxTokens,
@@ -207,7 +330,7 @@ async function run() {
     fixtureHash: createHash("sha256").update(JSON.stringify(fixtures)).digest("hex"),
     fixtures,
     candidateCatalogue,
-    catalogue,
+    catalogue: opencodeCandidates.length > 0 ? catalogue : undefined,
     plan: exclusions,
   };
   const save = (initial = false) =>
@@ -235,20 +358,28 @@ async function run() {
   for (let repetition = 0; repetition < repetitions; repetition++) {
     for (const fixture of fixtures) {
       for (const candidate of repetition % 2 ? candidates.slice().reverse() : candidates) {
-        if (stopped.has(candidate.id)) continue;
+        if (stopped.has(candidateKey(candidate))) continue;
         const inputBound = tokenBound(SYSTEM_PROMPT, fixture.prompt);
         const reserve = (inputBound * candidate.input + maxTokens * candidate.output) / 1e6;
         if (
           allowanceUsd + reserve > maxAllowanceUsd ||
           totalTokens + inputBound + maxTokens > maxTotalTokens
         ) {
-          stopped.add(candidate.id);
+          stopped.add(candidateKey(candidate));
           save();
           continue;
         }
+        const provider = candidate.provider;
+        const client = clients.get(provider);
+        if (!client) throw new Error(`No client for provider ${provider}`);
         const started = performance.now();
         let result: EvaluationResult;
         try {
+          // Build provider preferences for privacy enforcement
+          let providerPrefs: Record<string, unknown> = {};
+          if (provider === "openrouter") {
+            providerPrefs = openRouterProviderPreferences(candidate.id);
+          }
           const response = await client.chat.completions.create(
             {
               model: candidate.id,
@@ -281,12 +412,14 @@ async function run() {
                     tool_choice: "auto" as const,
                   }
                 : {}),
+              ...(Object.keys(providerPrefs).length > 0 ? providerPrefs : {}),
             },
             { headers: { "x-opencode-session": `dr-watson-eval-${randomUUID()}` } },
           );
           const choice = response.choices[0];
           result = {
             model: candidate.id,
+            provider: candidate.provider,
             fixture: fixture.id,
             repetition,
             latencyMs: performance.now() - started,
@@ -313,6 +446,7 @@ async function run() {
           // Never persist arbitrary SDK error bodies/headers, which may contain credentials.
           result = {
             model: candidate.id,
+            provider: candidate.provider,
             fixture: fixture.id,
             repetition,
             latencyMs: performance.now() - started,
@@ -325,12 +459,12 @@ async function run() {
           };
           allowanceUsd += reserve;
           totalTokens += inputBound + maxTokens;
-          stopped.add(candidate.id);
+          stopped.add(candidateKey(candidate));
         }
         results.push(result);
         save();
         console.log(
-          `${candidate.id} ${fixture.id} repetition ${repetition + 1}: ${result.error ?? result.finishReason}`,
+          `${candidate.provider}:${candidate.id} ${fixture.id} repetition ${repetition + 1}: ${result.error ?? result.finishReason}`,
         );
       }
     }

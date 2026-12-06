@@ -29,9 +29,12 @@ We will acknowledge receipt and work with you on a fix and disclosure timeline.
   `config/evaluation-candidates.json` supplies runtime privacy restrictions as well as
   evaluation metadata. Known training-required, blocked and expired Go models are
   rejected even on explicit overrides. Unknown manual models are not privacy-approved.
-  Dated approvals are checked per request; renewal and regional settings require owner
-  review. DeepSeek's current ZDR approval is valid through **2026-11-30**; the owner
-  confirmed Global-region access on 2026-11-16. Never renew or change settings automatically.
+  OpenRouter routes fail closed unless reviewed evidence shows no training use and an
+  acceptable retention policy; only the owner-authorized Gemma free endpoints may use
+  Safety Retention, and only while their approval is valid. Dated approvals are checked
+  per request; renewal and regional settings require owner review. DeepSeek's current
+  ZDR approval is valid through **2026-11-30**; the owner confirmed Global-region access
+  on 2026-11-16. Never renew or change settings automatically.
   `beam-free` has 30-day retention, geographic restrictions and temporary availability;
   zero cash price is not a privacy guarantee.
 - Cash limits default to a $15 monthly warning and $20 hard cap; only the owner may

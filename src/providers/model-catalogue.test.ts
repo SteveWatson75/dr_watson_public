@@ -126,24 +126,43 @@ describe("catalogue route equivalence", () => {
         !["crouton-alpha-free", "iceman-contributor-free"].includes(route.model ?? ""),
     );
 
-  it("keeps the cheap order equal to the frozen legacy fixture minus mandatory exclusions", () => {
-    expect(modelRoutes("cheap", "auto")).toEqual(
-      stripMandatoryExclusions(legacyJson.tierRoutes.cheap),
+  it("keeps the cheap order equal to the frozen legacy fixture minus mandatory exclusions and the removed OpenRouter route", () => {
+    const legacyCheap = stripMandatoryExclusions(legacyJson.tierRoutes.cheap).filter(
+      (route) => !(route.provider === "openrouter" && route.model === "openrouter/free"),
     );
+    expect(modelRoutes("cheap", "auto")).toEqual(legacyCheap);
   });
 
-  it("changes standard only by promoting MiMo V2.6 Pro ahead of DeepSeek Flash", () => {
-    const legacy = stripMandatoryExclusions(legacyJson.tierRoutes.standard);
-    expect(modelRoutes("standard", "auto")).toEqual([legacy[1], legacy[0], ...legacy.slice(2)]);
+  it("changes standard only by promoting MiMo V2.6 Pro ahead of DeepSeek Flash and removing the OpenRouter route", () => {
+    const legacy = stripMandatoryExclusions(legacyJson.tierRoutes.standard) as {
+      provider: string;
+      model: string;
+    }[];
+    const expectedStandard: { provider: string; model: string }[] = [];
+    for (let i = 0; i < legacy.length; i++) {
+      const route = legacy[i]!;
+      if (i === 0) {
+        expectedStandard.push(legacy[1]!);
+      } else if (i === 1) {
+        expectedStandard.push(legacy[0]!);
+      } else if (!(route.provider === "openrouter" && route.model === "openrouter/free")) {
+        expectedStandard.push(route);
+      }
+    }
+    expect(modelRoutes("standard", "auto")).toEqual(expectedStandard);
   });
 
-  it("changes hard only by adding the evaluated Round 2 leaders ahead of the legacy recovery paths", () => {
-    expect(modelRoutes("hard", "auto")).toEqual([
+  it("changes hard only by adding the evaluated Round 2 leaders ahead of the legacy recovery paths and removing the OpenRouter route", () => {
+    const legacyHard = stripMandatoryExclusions(legacyJson.tierRoutes.hard).filter(
+      (route) => !(route.provider === "openrouter" && route.model === "openrouter/free"),
+    );
+    const expectedHard = [
       { provider: "opencode", model: "qwen4-max" },
       { provider: "opencode", model: "kimi-k3.1-pro" },
       { provider: "opencode", model: "mimo-v2.6-pro" },
-      ...stripMandatoryExclusions(legacyJson.tierRoutes.hard),
-    ]);
+      ...legacyHard,
+    ];
+    expect(modelRoutes("hard", "auto")).toEqual(expectedHard);
   });
 
   it("keeps provider overrides and the local fallback", () => {
@@ -160,7 +179,7 @@ describe("catalogue route equivalence", () => {
       { provider: "ollama" },
     ]);
     expect(modelRoutes("cheap", "openrouter")).toEqual([
-      { provider: "openrouter", model: "openrouter/free" },
+      { provider: "openrouter" },
       { provider: "ollama" },
     ]);
     expect(modelRoutes("hard", "ollama")).toEqual([{ provider: "ollama" }]);
@@ -172,22 +191,35 @@ describe("catalogue route equivalence", () => {
 });
 
 describe("catalogue pricing equivalence", () => {
-  it("keeps provider defaults matching the legacy fixture", () => {
+  it("keeps provider defaults matching the legacy fixture except openrouter default model", () => {
     const legacyDefaults = Object.fromEntries(
       legacyJson.providers.map(({ id, model, baseUrl }) => [id, { model, baseUrl }]),
     );
-    expect(providerDefaults).toEqual(legacyDefaults);
+    // openrouter default model changed from openrouter/free to google/gemma-4-26b-a4b-it:free
+    expect(providerDefaults).toEqual({
+      ...legacyDefaults,
+      openrouter: {
+        model: "google/gemma-4-26b-a4b-it:free",
+        baseUrl: "https://openrouter.ai/api/v1",
+      },
+    });
   });
 
   it("keeps the legacy price table and prices the new Go routes at the Go rate", () => {
+    const legacyKeys = legacyJson.pricing
+      .filter(({ provider, model }) => !(provider === "openrouter" && model === "openrouter/free"))
+      .map(({ provider, model }) => `${provider}:${model}`);
     expect(Object.keys(MODEL_PRICING).sort()).toEqual(
       [
-        ...legacyJson.pricing.map(({ provider, model }) => `${provider}:${model}`),
+        ...legacyKeys,
         "opencode:qwen4-max",
         "opencode:kimi-k3.1-pro",
+        "openrouter:google/gemma-4-26b-a4b-it:free",
+        "openrouter:google/gemma-4-31b-it:free",
       ].sort(),
     );
     for (const { provider, model, input, output } of legacyJson.pricing) {
+      if (provider === "openrouter" && model === "openrouter/free") continue;
       expect(MODEL_PRICING[`${provider}:${model}`]).toEqual({ input, output });
       expect(estimatedCost(provider, model, 1000, 1000)).toBeCloseTo((input + output) / 1000);
     }
@@ -197,6 +229,11 @@ describe("catalogue pricing equivalence", () => {
     for (const model of ["qwen4-max", "kimi-k3.1-pro"]) {
       expect(MODEL_PRICING[`opencode:${model}`]).toEqual({ input: 0, output: 0 });
       expect(estimatedCost("opencode", model, 1_000_000, 1_000_000)).toBe(0);
+    }
+    // New explicit OpenRouter free models (zero cash price).
+    for (const model of ["google/gemma-4-26b-a4b-it:free", "google/gemma-4-31b-it:free"]) {
+      expect(MODEL_PRICING[`openrouter:${model}`]).toEqual({ input: 0, output: 0 });
+      expect(estimatedCost("openrouter", model, 1_000_000, 1_000_000)).toBe(0);
     }
   });
 

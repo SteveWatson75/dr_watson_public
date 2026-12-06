@@ -81,6 +81,7 @@ export class MemoryStore {
         session_id INTEGER NOT NULL,
         provider TEXT NOT NULL,
         model TEXT,
+        actual_model TEXT,
         outcome TEXT NOT NULL CHECK (outcome IN ('used', 'failed')),
         duration_ms INTEGER NOT NULL DEFAULT 0,
         input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -90,6 +91,19 @@ export class MemoryStore {
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
       );
     `);
+    this.migrateModelUsageActualModel();
+  }
+
+  private migrateModelUsageActualModel(): void {
+    // Check if actual_model column exists; if not, add it.
+    // This migration is idempotent and safe for fresh databases (column already exists).
+    const columns = this.db.prepare("PRAGMA table_info(model_usage)").all() as Array<{
+      name: string;
+    }>;
+    const hasActualModel = columns.some((c) => c.name === "actual_model");
+    if (!hasActualModel) {
+      this.db.exec("ALTER TABLE model_usage ADD COLUMN actual_model TEXT");
+    }
   }
 
   createSession(project?: string): number {
@@ -241,6 +255,7 @@ export class MemoryStore {
     sessionId: number;
     provider: string;
     model?: string;
+    actualModel?: string;
     outcome: "used" | "failed";
     durationMs: number;
     inputTokens?: number;
@@ -250,9 +265,9 @@ export class MemoryStore {
       .prepare(
         `
       INSERT INTO model_usage (
-        agent_run_id, session_id, provider, model, outcome,
+        agent_run_id, session_id, provider, model, actual_model, outcome,
         duration_ms, input_tokens, output_tokens
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -260,6 +275,7 @@ export class MemoryStore {
         input.sessionId,
         input.provider,
         input.model ?? null,
+        input.actualModel ?? null,
         input.outcome,
         input.durationMs,
         input.inputTokens ?? 0,

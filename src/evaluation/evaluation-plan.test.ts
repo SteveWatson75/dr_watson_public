@@ -5,6 +5,7 @@ import type { EvaluationFixture } from "./evaluation-fixtures.js";
 
 const candidate = (overrides: Partial<Candidate> = {}): Candidate => ({
   id: "test-model",
+  provider: "opencode",
   tiers: ["cheap"],
   training: "not-used",
   retentionDays: 0,

@@ -13,7 +13,7 @@ import { budgetLedger, estimatedCost, type BudgetLedger } from "../budget.js";
 import { isProviderFailoverError } from "./failover.js";
 import { modelRoutes, type ModelRoute } from "../routing/provider-chain.js";
 import { estimatedInputTokens, trimHistory, type ExpendableHistory } from "./request-context.js";
-import { productionPrivacyEligibility } from "./model-policy.js";
+import { productionPrivacyEligibility, openRouterProviderPreferences } from "./model-policy.js";
 
 export type ProviderModel = Model;
 export type ModelFactory = (route: ModelRoute) => Promise<Model>;
@@ -27,6 +27,7 @@ export type ModelFactory = (route: ModelRoute) => Promise<Model>;
 export interface ModelUsageRecord {
   provider: LlmProvider;
   model: string;
+  actualModel?: string;
   outcome: "used" | "failed";
   durationMs: number;
   inputTokens: number;
@@ -39,9 +40,15 @@ const goCooldowns = new Map<string, number>();
 const GO_COOLDOWN_MS = 5 * 60 * 60 * 1000;
 
 function goHeaders(provider: LlmProvider) {
-  return provider === "opencode"
-    ? { "User-Agent": "dr-watson/0.1.0", "x-opencode-session": goSession }
-    : undefined;
+  const base =
+    provider === "opencode"
+      ? { "User-Agent": "dr-watson/0.1.0", "x-opencode-session": goSession }
+      : { "User-Agent": "dr-watson/0.1.0" };
+  // Enable OpenRouter router metadata to capture actual model served
+  if (provider === "openrouter") {
+    return { ...base, "X-OpenRouter-Metadata": "enabled" };
+  }
+  return base;
 }
 
 // Anthropic's OpenAI compatibility accepts response_format only as json_schema
@@ -161,9 +168,11 @@ export function guardedModel(
         const routeKey = `${route.provider}:${settings.model}`;
         // Check the resolved model, including explicit provider/model overrides.
         // Skip before reserving budget or constructing a prohibited provider.
+        // Both reviewed providers are enforced here; unrelated providers keep
+        // their existing behaviour.
         const privacyBlocked = () => {
-          if (route.provider !== "opencode") return false;
-          const privacy = productionPrivacyEligibility(settings.model);
+          if (route.provider !== "opencode" && route.provider !== "openrouter") return false;
+          const privacy = productionPrivacyEligibility(route.provider, settings.model);
           if (privacy.eligible) return false;
           reason = `${routeKey} ${privacy.reason}.`;
           warn(`${reason} Trying the next configured route.`);
@@ -172,7 +181,7 @@ export function guardedModel(
         if (privacyBlocked()) continue;
         if (
           route.provider === "opencode" &&
-          !productionPrivacyEligibility(settings.model).reviewed
+          !productionPrivacyEligibility("opencode", settings.model).reviewed
         ) {
           warn(
             `${routeKey} has no reviewed privacy policy; allowing the existing manual-model path, not granting privacy approval.`,
@@ -192,6 +201,13 @@ export function guardedModel(
         // emitting a tool call. Give OpenCode Go enough room to reason and still act.
         const outputLimit = route.provider === "opencode" ? 8192 : 2048;
         const maxTokens = Math.min(request.modelSettings.maxTokens ?? outputLimit, outputLimit);
+
+        // Build OpenRouter provider preferences for privacy enforcement
+        const openRouterProviderPrefs: Record<string, unknown> = {};
+        if (route.provider === "openrouter") {
+          Object.assign(openRouterProviderPrefs, openRouterProviderPreferences(settings.model));
+        }
+
         let boundedRequest: ModelRequest = {
           ...request,
           systemInstructions:
@@ -206,7 +222,8 @@ export function guardedModel(
             ...request.modelSettings,
             maxTokens,
             retry: undefined,
-            providerData: undefined,
+            providerData:
+              Object.keys(openRouterProviderPrefs).length > 0 ? openRouterProviderPrefs : undefined,
           },
         };
         if (/haiku/i.test(settings.model)) {
@@ -305,6 +322,20 @@ export function guardedModel(
         // errors are bugs, not upstream provider failures, so they must not be
         // classified as such or trigger a fallback.
         const usage = response.usage;
+        // Extract actual model from provider response if available.
+        // OpenRouter returns routing metadata in providerData.openrouter_metadata when X-OpenRouter-Metadata: enabled header is sent.
+        const providerData = response.providerData as
+          | {
+              openrouter_metadata?: {
+                endpoints?: {
+                  available?: Array<{ provider: string; model: string; selected: boolean }>;
+                };
+              };
+            }
+          | undefined;
+        const actualModel = providerData?.openrouter_metadata?.endpoints?.available?.find(
+          (ep) => ep.selected,
+        )?.model;
         if (
           usage &&
           Number.isFinite(usage.inputTokens) &&
@@ -336,6 +367,7 @@ export function guardedModel(
         report?.({
           provider: route.provider,
           model: settings.model,
+          actualModel,
           outcome: "used",
           durationMs: Math.round(performance.now() - attemptStartedAt),
           inputTokens:
