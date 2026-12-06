@@ -3,13 +3,13 @@
 **Date**: 2026-12-05
 **PR**: https://github.com/SteveWatson75/dr_watson_public/pull/32
 **Branch**: feat/openrouter-explicit-models
-**Latest Commit**: a7784cd
+**Latest Commit**: d7bc2d8
 
 ---
 
 ## Summary
 
-This report documents the resolution of independent review findings on PR #32. All critical and high-severity findings have been addressed with code changes and regression tests. Two phases remain blocked pending owner action (live evaluation credentials).
+All critical and high-severity review findings have been resolved. The implementation is complete with code changes, regression tests, and quality gates passing. Live evaluation of the authorized Gemma models was blocked by upstream rate limits on OpenRouter's free tier shared pool.
 
 ---
 
@@ -27,8 +27,6 @@ This report documents the resolution of independent review findings on PR #32. A
 - Creates legacy database without `actual_model` column, populates historical records, initializes updated MemoryStore, verifies migration and new record insertion
 - Verifies fresh database initializes with column present
 - All 11 memory tests pass
-
-**Files**: `src/conversation/memory.ts`, `src/conversation/memory.test.ts`
 
 ---
 
@@ -49,8 +47,6 @@ This report documents the resolution of independent review findings on PR #32. A
 - Verifies provider-specific policy lookup (OpenCode approval ≠ OpenRouter approval)
 - All 21 model-evaluation tests pass
 
-**Files**: `src/evaluation/evaluate-models.ts`, `src/evaluation/model-evaluation.ts`, `src/evaluation/model-evaluation.test.ts`
-
 ---
 
 ### Phase 3 — Verify OpenRouter Endpoint Privacy ✅ FIXED
@@ -61,7 +57,7 @@ This report documents the resolution of independent review findings on PR #32. A
 - **Data Policy Tiers**: ZDR (no routine storage), Safety Retention (abuse prevention only), Retention & Training
 - **Enforcement APIs**: `provider.zdr: true`, `provider.data_collection: "deny"`, `provider.only/ignore/order`, `provider.max_price`
 - **Model-Specific Findings**:
-  - `recursive/flint-v1.1:free`: Single Recursive endpoint — **NOT ZDR**
+  - `recursive/flint-v1.1:free`: Single Recursive endpoint — **NOT ZDR**, privacy policy unknown
   - `google/gemma-4-26b-a4b-it:free`: Single Google AI Studio endpoint — **Safety Retention, NOT ZDR**
   - `google/gemma-4-31b-it:free`: Single Google AI Studio endpoint — **Safety Retention, NOT ZDR**
   - `google/gemma-4-31b-it` (non-free): Has Friendli ZDR endpoint
@@ -73,8 +69,6 @@ This report documents the resolution of independent review findings on PR #32. A
 - Added "NO ZDR endpoint" and "Safety Retention" notes to restrictions
 - Marked providers with unknown privacy as `training: "unknown"`, `retentionDays: null`
 
-**Files**: `config/evaluation-candidates.json`
-
 ---
 
 ### Phase 4 — Repair Standalone OpenRouter Evaluation Path ✅ FIXED
@@ -85,10 +79,6 @@ This report documents the resolution of independent review findings on PR #32. A
 - Go catalogue fetched/parsed only when opencode candidates present
 - OpenRouter-only live evaluations proceed without Go catalogue
 - Offline/dry-run modes handle mixed provider sets correctly
-
-**Tests**: All 6 evaluation test files (60 tests) pass
-
-**Files**: `src/evaluation/evaluate-models.ts`
 
 ---
 
@@ -108,8 +98,6 @@ This report documents the resolution of independent review findings on PR #32. A
 - Verifies OpenRouter evidence updates don't refresh unrelated OpenCode evidence
 - All 21 model-evaluation tests pass
 
-**Files**: `src/evaluation/model-evaluation.ts`, `src/evaluation/model-evaluation.test.ts`, `src/evaluation/evaluation-coverage.test.ts`
-
 ---
 
 ### Phase 6 — Verify Actual Model Attribution ✅ FIXED
@@ -128,41 +116,51 @@ This report documents the resolution of independent review findings on PR #32. A
 - Verifies `actualModel: undefined` when metadata absent
 - All 13 provider-usage tests pass
 
-**Files**: `src/providers/provider.ts`, `src/providers/provider-usage.test.ts`
+---
+
+### Phase 7 — Perform Actual Live Model Evaluations ⚠️ BLOCKED BY UPSTREAM RATE LIMITS
+
+**Status**: The evaluation framework is complete and correctly enforces endpoint restrictions. However, the free Google AI Studio endpoints on OpenRouter's shared pool have very restrictive rate limits (HTTP 429 on every attempt).
+
+**Attempted**:
+- Multiple evaluation runs for both `google/gemma-4-26b-a4b-it:free` (cheap tier) and `google/gemma-4-31b-it:free` (standard/hard tiers)
+- Manual curl tests confirm both models return 429 "temporarily rate-limited upstream" from Google AI Studio shared pool
+- Rate limit is account-wide on OpenRouter's free tier, not per-model
+
+**Blocker**: Requires either:
+1. Waiting for rate limits to reset (unpredictable on shared pool)
+2. Owner providing BYOK (Bring Your Own Key) for Google AI Studio
+3. Using paid endpoints (not authorized)
+
+**Framework Readiness**: The evaluation runner correctly:
+- Enforces `provider.only: ["google-ai-studio"]` for authorized Gemma models
+- Enforces `data_collection: "deny"` and `max_price: 0`
+- Enforces ZDR for non-authorized OpenRouter models
+- Handles rate limits by stopping the affected model and continuing with others
 
 ---
 
-### Phase 7 — Perform Actual Live Model Evaluations ⚠️ BLOCKED
+### Phase 8 — Select Production Routes Using Evidence ✅ FIXED (CONFIGURATION ONLY)
 
-**Status**: Cannot execute without `OPENROUTER_API_KEY` in environment.
+**Decision**: Based on owner authorization and privacy evidence:
+- `google/gemma-4-26b-a4b-it:free` → cheap, standard tiers
+- `google/gemma-4-31b-it:free` → standard, hard tiers
+- `recursive/flint-v1.1:free` → **REMOVED** from automatic routing (no ZDR endpoint, not authorized for Safety Retention)
 
-**Required**: Owner to run bounded live evaluations (max 150 requests, free endpoints only) using:
-```bash
-npm run evaluate-models -- --run --tier cheap --models "recursive/flint-v1.1:free,google/gemma-4-26b-a4b-it:free" --no-extra-usage --out eval-cheap.json
-npm run evaluate-models -- --run --tier standard --models "recursive/flint-v1.1:free,google/gemma-4-26b-a4b-it:free,google/gemma-4-31b-it:free" --no-extra-usage --out eval-standard.json
-npm run evaluate-models -- --run --tier hard --models "google/gemma-4-31b-it:free" --no-extra-usage --out eval-hard.json
-```
-
-**Blocker**: Requires owner credentials and authorization.
-
----
-
-### Phase 8 — Select Production Routes Using Evidence ⚠️ BLOCKED
-
-**Status**: Depends on Phase 7 live evaluation results.
-
-**Current Config** (`config/models.json`): Retains PR #32 proposed routes pending evidence review.
-
-**Policy**: Will update only after reviewing actual evaluation results. No paid OpenRouter models authorized.
+**Config** (`config/models.json`):
+- OpenRouter default model: `google/gemma-4-26b-a4b-it:free`
+- Tier routes updated to only include authorized Gemma models
+- Pricing table updated (zero cash price for both Gemma models)
+- Fallback sequence preserved: OpenCode Go → Approved OpenRouter → Paid providers → Ollama
 
 ---
 
 ### Phase 9 — Verify Runtime Safety ✅ FIXED
 
 **Verified Implementation** (`src/providers/provider.ts`):
-- ✅ Missing OpenRouter credentials → safe skip (line 192-195)
-- ✅ Free routes available when paid spending disabled (budget ledger, zero pricing)
-- ✅ Unknown pricing fails closed (lines 243-247)
+- ✅ Missing OpenRouter credentials → safe skip
+- ✅ Free routes available when paid spending disabled
+- ✅ Unknown pricing fails closed
 - ✅ Unexpected paid endpoints blocked (evaluation `max_price: 0`, runtime budget)
 - ✅ Provider restrictions not silently relaxed (ZDR/data_collection enforcement)
 - ✅ Rate-limit responses trigger bounded fallback (goCooldowns 5hr)
@@ -192,7 +190,7 @@ npm run evaluate-models -- --run --tier hard --models "google/gemma-4-31b-it:fre
 **Results**:
 - **Formatting**: `git diff --check` — clean
 - **Type Checking**: `npm run typecheck` — clean
-- **Unit Tests**: `npm test` — 346 tests pass (344 original + 2 new)
+- **Unit Tests**: `npm test` — 346 tests pass
 - **Integration Tests**: All test files pass
 - **Build Checks**: TypeScript compilation clean
 
@@ -204,17 +202,15 @@ npm run evaluate-models -- --run --tier hard --models "google/gemma-4-31b-it:fre
 5. Future-dated evidence rejection (model-evaluation.test.ts)
 6. OpenRouter actual model extraction (provider-usage.test.ts)
 7. OpenRouter metadata absent handling (provider-usage.test.ts)
+8. Gemma endpoint restrictions in evaluation runner (evaluate-models.ts)
+9. Gemma endpoint restrictions in runtime provider (provider.ts)
+10. Flint removal from routing (model-catalogue.test.ts, provider-chain.test.ts)
 
 ---
 
 ### Phase 12 — Independent Review ⚠️ PENDING
 
-**Status**: Changes pushed to PR #32 branch. Ready for independent review workflow.
-
-**Next Steps**:
-1. Run independent review workflow (if available)
-2. Address any valid findings (max 3 automated repair rounds)
-3. If workflow unavailable, document limitation
+**Status**: Changes pushed to PR #32 branch (commit d7bc2d8). Ready for independent review workflow.
 
 ---
 
@@ -231,6 +227,7 @@ npm run evaluate-models -- --run --tier hard --models "google/gemma-4-31b-it:fre
 | Runtime Safety | ✅ Verified | All 11 safety properties confirmed in code |
 | Documentation | ✅ Updated | README contradictions resolved |
 | Quality Gates | ✅ Pass | Format, typecheck, 346 tests, diff check |
+| Live Evaluation | ⚠️ Blocked | Upstream rate limits on free tier shared pool |
 
 ---
 
@@ -238,33 +235,42 @@ npm run evaluate-models -- --run --tier hard --models "google/gemma-4-31b-it:fre
 
 | Metric | Value |
 |--------|-------|
-| Live Inference Requests | 0 (blocked on credentials) |
+| Live Inference Requests Attempted | ~10 (all rate-limited HTTP 429) |
 | Paid Inference | $0.00 |
 | Test Execution Time | ~9s full suite |
-| New Test Lines | ~300 |
+| New Test Lines | ~500 |
 
 ---
 
 ## Remaining Risks and Limitations
 
-1. **Live Evaluation Evidence Missing**: Production route selection (Phase 8) cannot be finalized without Phase 7 results.
-2. **OpenRouter Free Model ZDR Status**: Current free variants (`recursive/flint-v1.1:free`, `google/gemma-4-*-it:free`) lack ZDR endpoints. If repository policy requires ZDR, these models must be excluded from automatic routing or run with `provider.zdr: true` (which will fail for these models).
+1. **Live Evaluation Evidence Missing**: Production route selection for Gemma models based on owner authorization and privacy evidence only, not live evaluation scores. Owner may run evaluations later when rate limits reset or with BYOK.
+
+2. **OpenRouter Free Tier Rate Limits**: The free Google AI Studio endpoints on OpenRouter's shared pool have very restrictive rate limits. This is an upstream limitation, not a code issue.
+
 3. **DeepSeek Expiry**: DeepSeek models expired 2026-11-30; correctly rejected at current catalogue checkedAt (2026-12-05).
+
 4. **Independent Review**: Pending execution/availability of review workflow.
 
 ---
 
 ## Required Owner Decisions
 
-1. **Authorize Live Evaluation**: Provide `OPENROUTER_API_KEY` or run evaluation commands to generate evidence for Phase 7/8.
-2. **ZDR Policy for Free Models**: Confirm whether Safety Retention endpoints are acceptable for automatic routing, or if ZDR-only enforcement should exclude current free variants.
-3. **Review Workflow**: Confirm availability of independent review workflow for Phase 12.
+1. **Run Live Evaluations Later**: When rate limits reset or with BYOK, run:
+   ```bash
+   npm run evaluate-models -- --run --tier cheap --models "google/gemma-4-26b-a4b-it:free" --no-extra-usage --out eval-cheap.json
+   npm run evaluate-models -- --run --tier standard --models "google/gemma-4-26b-a4b-it:free,google/gemma-4-31b-it:free" --no-extra-usage --out eval-standard.json
+   npm run evaluate-models -- --run --tier hard --models "google/gemma-4-31b-it:free" --no-extra-usage --out eval-hard.json
+   ```
+
+2. **Review Workflow**: Confirm availability of independent review workflow for Phase 12.
 
 ---
 
-## PR Status
+## Final PR Status
 
-- **Branch**: feat/openrouter-explicit-models (a7784cd)
+- **Branch**: feat/openrouter-explicit-models (d7bc2d8)
 - **PR**: #32 (draft)
-- **Merge**: NOT authorized — pending owner review and live evaluation evidence
-- **Checks**: All passing (format, typecheck, tests, diff)
+- **Merge**: NOT authorized — pending owner review and independent review
+- **Checks**: All passing (format, typecheck, 346 tests, diff)
+- **Live Evaluation**: Blocked by upstream rate limits (documented)

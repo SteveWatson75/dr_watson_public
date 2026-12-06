@@ -19,6 +19,9 @@ export const candidateCatalogueSchema = z
             restrictions: z.string().min(1),
             blocked: z.boolean().optional(),
             privacyValidThrough: z.iso.date().optional(),
+            // Per-candidate evidence freshness date. Independent of catalogue checkedAt.
+            // Updating one provider's evidence must not refresh another provider's evidence.
+            evidenceCheckedAt: z.iso.date().optional(),
             input: z.number().finite().nonnegative(),
             output: z.number().finite().nonnegative(),
           })
@@ -35,6 +38,8 @@ export const candidateCatalogueSchema = z
 export const candidateCatalogue = candidateCatalogueSchema.parse(candidatesJson);
 export type Candidate = (typeof candidateCatalogue.candidates)[number];
 
+export type ProviderModelKey = `${"opencode" | "openrouter"}:${string}`;
+
 // An approval is valid through the entire named UTC day. No setting is enabled
 // or approval renewed here. Unknown models have no dated approval in this table.
 export function privacyApprovalExpired(
@@ -48,10 +53,18 @@ export function privacyApprovalExpired(
   );
 }
 
+// Find candidate by provider:model combination. Returns undefined if not found.
+export function findCandidate(provider: "opencode" | "openrouter", model: string): Candidate | undefined {
+  return candidateCatalogue.candidates.find(
+    (candidate) => candidate.provider === provider && candidate.id === model,
+  );
+}
+
 // Production preserves manual models outside this reviewed table; callers must
 // surface that unreviewed status, not present it as privacy approval. Evaluation
 // eligibility remains stricter and separately requires reviewed evidence.
 export function productionPrivacyEligibility(
+  provider: "opencode" | "openrouter",
   model: string,
   now = new Date(),
 ): {
@@ -59,7 +72,7 @@ export function productionPrivacyEligibility(
   reviewed: boolean;
   reason?: string;
 } {
-  const policy = candidateCatalogue.candidates.find((candidate) => candidate.id === model);
+  const policy = findCandidate(provider, model);
   if (!policy) return { eligible: true, reviewed: false };
   if (policy.training === "yes")
     return { eligible: false, reviewed: true, reason: "requires training on request data" };
@@ -80,6 +93,44 @@ export function productionPrivacyEligibility(
 }
 
 export function candidateProvider(model: string): "opencode" | "openrouter" | undefined {
+  // Legacy function for backward compatibility - returns first match
+  // Callers should migrate to findCandidate with explicit provider
   const policy = candidateCatalogue.candidates.find((candidate) => candidate.id === model);
   return policy?.provider;
+}
+
+// Centralized OpenRouter provider preferences for privacy and pricing enforcement.
+// Used by both production runtime (provider.ts) and evaluation runner (evaluate-models.ts).
+// Returns the provider preferences object to be sent as the `provider` parameter
+// in OpenRouter API requests.
+export function openRouterProviderPreferences(model: string): Record<string, unknown> {
+  const isAuthorizedGemma =
+    model === "google/gemma-4-26b-a4b-it:free" || model === "google/gemma-4-31b-it:free";
+
+  if (isAuthorizedGemma) {
+    // Owner authorized 2026-12-05: Safety Retention acceptable for these verified Google endpoints
+    // No ZDR requirement; restrict to Google AI Studio provider; deny training collection
+    return {
+      provider: {
+        data_collection: "deny",
+        only: ["google-ai-studio"],
+        max_price: { prompt: 0, completion: 0 },
+      },
+    };
+  }
+
+  // Enforce ZDR for other OpenRouter routes (repository policy requires ZDR)
+  // Deny providers that collect data for training; limit to free models only
+  return {
+    provider: {
+      zdr: true,
+      data_collection: "deny",
+      max_price: { prompt: 0, completion: 0 },
+    },
+  };
+}
+
+// Check if a model is an owner-authorized Gemma free model with Safety Retention exception.
+export function isAuthorizedGemmaModel(model: string): boolean {
+  return model === "google/gemma-4-26b-a4b-it:free" || model === "google/gemma-4-31b-it:free";
 }

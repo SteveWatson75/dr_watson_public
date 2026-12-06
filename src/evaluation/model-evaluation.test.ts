@@ -17,6 +17,7 @@ import {
 import { normalizeGoModels } from "../providers/opencode-models.js";
 import { modelCatalogue, modelCatalogueSchema } from "../providers/model-catalogue.js";
 import { modelRoutes } from "../routing/provider-chain.js";
+import { findCandidate, productionPrivacyEligibility } from "../providers/model-policy.js";
 
 // Use the catalogue's checkedAt for age-related tests; use fixed dates for expiry tests.
 const catalogueCheckedAt = new Date(candidateCatalogue.checkedAt);
@@ -177,6 +178,127 @@ describe("evaluation eligibility and catalogues", () => {
     expect(eligibility(openrouterCandidate, models, catalogueCheckedAt)).toContain(
       "training prohibited or unknown",
     );
+  });
+
+  it("enforces provider-specific lookup via findCandidate: identical model IDs require provider context", () => {
+    // Verify findCandidate requires provider to disambiguate
+    const opencodeModel = findCandidate("opencode", "mimo-v2.6-pro");
+    const openrouterModel = findCandidate("openrouter", "mimo-v2.6-pro");
+    expect(opencodeModel).toBeDefined();
+    expect(opencodeModel?.provider).toBe("opencode");
+    expect(openrouterModel).toBeUndefined(); // No OpenRouter model with this ID exists
+
+    // Legacy candidateProvider returns first match (backward compatibility)
+    expect(candidateProvider("mimo-v2.6-pro")).toBe("opencode");
+  });
+
+  it("productionPrivacyEligibility requires provider and rejects cross-provider authorization", () => {
+    // OpenCode mimo-v2.6-pro is reviewed and eligible
+    expect(productionPrivacyEligibility("opencode", "mimo-v2.6-pro")).toEqual({
+      eligible: true,
+      reviewed: true,
+    });
+
+    // Same model ID on OpenRouter (if it existed) would be a different policy entry
+    // Since no OpenRouter entry exists for this ID, it's treated as unreviewed manual model
+    expect(productionPrivacyEligibility("openrouter", "mimo-v2.6-pro")).toEqual({
+      eligible: true,
+      reviewed: false,
+    });
+
+    // DeepSeek on OpenCode: expired privacy approval
+    expect(productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-12-01"))).toEqual({
+      eligible: false,
+      reviewed: true,
+      reason: "privacy approval expired after 2026-11-30",
+    });
+
+    // DeepSeek on OpenRouter (no such entry): unreviewed, not privacy-approved
+    expect(productionPrivacyEligibility("openrouter", "deepseek-v4-pro")).toEqual({
+      eligible: true,
+      reviewed: false,
+    });
+  });
+
+  it("narrows Safety Retention exception to authorized Google Gemma models only", () => {
+    // Authorized Gemma models: Safety Retention allowed (training=not-used, valid privacyValidThrough)
+    const gemma26b = candidateCatalogue.candidates.find(
+      (c) => c.id === "google/gemma-4-26b-a4b-it:free",
+    )!;
+    const gemma31b = candidateCatalogue.candidates.find(
+      (c) => c.id === "google/gemma-4-31b-it:free",
+    )!;
+    expect(gemma26b.training).toBe("not-used");
+    expect(gemma26b.retentionDays).toBeNull();
+    expect(gemma26b.privacyValidThrough).toBe("2026-12-05");
+    expect(eligibility(gemma26b, models, catalogueCheckedAt)).not.toContain("unknown retention");
+    expect(eligibility(gemma31b, models, catalogueCheckedAt)).not.toContain("unknown retention");
+
+    // Unauthorized OpenRouter model with retentionDays=null and privacyValidThrough: should be rejected
+    const unauthorizedWithExpiry = {
+      ...gemma26b,
+      id: "unauthorized/model:free",
+      provider: "openrouter" as const,
+    };
+    expect(eligibility(unauthorizedWithExpiry, models, catalogueCheckedAt)).toContain("unknown retention");
+
+    // Unauthorized OpenRouter model with training=unknown: should be rejected
+    const unauthorizedTraining = {
+      ...gemma26b,
+      id: "unauthorized/model2:free",
+      provider: "openrouter" as const,
+      training: "unknown" as const,
+    };
+    expect(eligibility(unauthorizedTraining, models, catalogueCheckedAt)).toContain("training prohibited or unknown");
+
+    // Other OpenRouter candidates with retentionDays=null remain excluded
+    const flint = candidateCatalogue.candidates.find((c) => c.id === "recursive/flint-v1.1:free")!;
+    expect(flint.retentionDays).toBeNull();
+    expect(flint.training).toBe("not-used");
+    expect(flint.privacyValidThrough).toBeUndefined();
+    expect(eligibility(flint, models, catalogueCheckedAt)).toContain("unknown retention");
+  });
+
+  it("enforces independent evidence freshness per candidate (A5)", () => {
+    const opencodeCandidate = candidateCatalogue.candidates.find(
+      (c) => c.provider === "opencode" && c.id === "mimo-v2.6-pro",
+    )!;
+    const openrouterCandidate = candidateCatalogue.candidates.find(
+      (c) => c.provider === "openrouter" && c.id === "google/gemma-4-26b-a4b-it:free",
+    )!;
+
+    // Both have evidenceCheckedAt = 2026-12-05 initially
+    expect(opencodeCandidate.evidenceCheckedAt).toBe("2026-12-05");
+    expect(openrouterCandidate.evidenceCheckedAt).toBe("2026-12-05");
+
+    // Simulate updating OpenRouter evidence to a later date (e.g., 2027-01-05)
+    // while OpenCode evidence remains at 2026-12-05
+    const updatedOpenRouterCandidate = { ...openrouterCandidate, evidenceCheckedAt: "2027-01-05" };
+    const futureDate = new Date("2027-01-10"); // 5 days after OpenRouter update, 36 days after OpenCode
+
+    // OpenRouter candidate with updated evidence: fresh (5 days old)
+    expect(eligibility(updatedOpenRouterCandidate, models, futureDate)).not.toContain("privacy evidence needs refresh");
+
+    // OpenCode candidate with old evidence: stale (36 days old, >30 days)
+    expect(eligibility(opencodeCandidate, models, futureDate)).toContain("privacy evidence needs refresh");
+
+    // Future-dated evidence should be rejected for both
+    const futureEvidenceCandidate = { ...opencodeCandidate, evidenceCheckedAt: "2027-02-01" };
+    expect(eligibility(futureEvidenceCandidate, models, new Date("2027-01-15"))).toContain("privacy evidence needs refresh");
+  });
+
+  it("falls back to catalogue checkedAt when evidenceCheckedAt is missing", () => {
+    // Create a candidate without evidenceCheckedAt (backward compatibility)
+    const candidateWithoutEvidenceDate = {
+      ...candidateCatalogue.candidates.find((c) => c.id === "mimo-v2.6-pro")!,
+      evidenceCheckedAt: undefined,
+    };
+    // Should use catalogue checkedAt (2026-12-05) for freshness check
+    const futureDate = new Date("2026-12-15");
+    expect(eligibility(candidateWithoutEvidenceDate, models, futureDate)).not.toContain("privacy evidence needs refresh");
+
+    const staleDate = new Date("2027-01-10");
+    expect(eligibility(candidateWithoutEvidenceDate, models, staleDate)).toContain("privacy evidence needs refresh");
   });
   it("rejects malformed or duplicate discovery instead of normalizing invalid identities", () => {
     expect(evaluationDiscoverySchema.safeParse(discovery).success).toBe(true);

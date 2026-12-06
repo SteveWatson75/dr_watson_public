@@ -26,6 +26,7 @@ import {
 } from "./model-evaluation.js";
 import { estimateEvaluationPlan, tokenBound } from "./evaluation-plan.js";
 import { buildEvaluationReport } from "./evaluation-report.js";
+import { openRouterProviderPreferences } from "../providers/model-policy.js";
 import type { TaskTier } from "../providers/model-catalogue.js";
 
 const SYSTEM_PROMPT =
@@ -37,7 +38,9 @@ function outputLimit(models: GoModel[], id: string): number | undefined {
   return typeof limit?.output === "number" ? limit.output : undefined;
 }
 
-// Check if an OpenRouter model has at least one ZDR endpoint available
+// Check if an OpenRouter model has at least one ZDR endpoint available.
+// Uses documented OpenRouter endpoint privacy metadata (data_policy field).
+// Does NOT infer ZDR status from endpoint names or tags containing "zdr".
 async function checkOpenRouterZdrEndpoint(modelId: string, apiKey: string): Promise<boolean> {
   try {
     const response = await fetch(`https://openrouter.ai/api/v1/models/${encodeURIComponent(modelId)}/endpoints`, {
@@ -49,10 +52,9 @@ async function checkOpenRouterZdrEndpoint(modelId: string, apiKey: string): Prom
     if (!response.ok) return false;
     const data = await response.json();
     const endpoints = data.data?.endpoints ?? [];
-    // Check if any endpoint has ZDR tag or is marked as ZDR-compatible
-    return endpoints.some((ep: { tag?: string; name?: string }) =>
-      ep.tag?.includes("zdr") || ep.name?.toLowerCase().includes("zdr"),
-    );
+    // Check for explicit ZDR data_policy per OpenRouter API documentation.
+    // data_policy values: "zdr" (zero data retention), "safety_retention", "retention_training"
+    return endpoints.some((ep: { data_policy?: string }) => ep.data_policy === "zdr");
   } catch {
     return false;
   }
@@ -342,27 +344,9 @@ async function run() {
         let result: EvaluationResult;
         try {
           // Build provider preferences for privacy enforcement
-          const providerPrefs: Record<string, unknown> = {};
+          let providerPrefs: Record<string, unknown> = {};
           if (provider === "openrouter") {
-            // Check if this is one of the owner-authorized Gemma free models
-            const isAuthorizedGemma =
-              candidate.id === "google/gemma-4-26b-a4b-it:free" ||
-              candidate.id === "google/gemma-4-31b-it:free";
-
-            if (isAuthorizedGemma) {
-              // Owner authorized 2026-12-05: Safety Retention acceptable for these verified Google endpoints
-              // No ZDR requirement; restrict to Google AI Studio provider; deny training collection
-              providerPrefs.data_collection = "deny";
-              providerPrefs.only = ["google-ai-studio"];
-              providerPrefs.max_price = { prompt: 0, completion: 0 };
-            } else {
-              // Enforce ZDR for other OpenRouter evaluation requests (repository policy requires ZDR)
-              providerPrefs.zdr = true;
-              // Deny providers that collect data for training
-              providerPrefs.data_collection = "deny";
-              // Limit to free models only (max_price 0)
-              providerPrefs.max_price = { prompt: 0, completion: 0 };
-            }
+            providerPrefs = openRouterProviderPreferences(candidate.id);
           }
           const response = await client.chat.completions.create(
             {

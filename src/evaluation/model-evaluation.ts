@@ -43,15 +43,25 @@ export const evaluationDiscoverySchema = z
 export function eligibility(candidate: Candidate, models: GoModel[], now = new Date()): string[] {
   const reasons: string[] = [];
   const provider = candidateProvider(candidate.id) ?? "opencode";
-  const age = now.getTime() - Date.parse(candidateCatalogue.checkedAt);
+  // Use per-candidate evidenceCheckedAt for independent freshness tracking.
+  // Falls back to catalogue checkedAt for backward compatibility.
+  const evidenceDate = candidate.evidenceCheckedAt ? Date.parse(candidate.evidenceCheckedAt) : Date.parse(candidateCatalogue.checkedAt);
+  const age = now.getTime() - evidenceDate;
   if (age < 0) reasons.push("privacy evidence needs refresh");
   if (age > 30 * 86400_000) reasons.push("privacy evidence needs refresh");
   if (privacyApprovalExpired(candidate, now)) reasons.push("privacy agreement expired");
   if (candidate.training !== "not-used") reasons.push("training prohibited or unknown");
-  // Allow retentionDays === null if owner has explicitly authorized via privacyValidThrough
-  // (e.g., Google Safety Retention endpoints for specific Gemma free models authorized 2026-12-05)
-  const hasOwnerAuthorization = candidate.privacyValidThrough && !privacyApprovalExpired(candidate, now);
-  if (candidate.retentionDays === null && !hasOwnerAuthorization) reasons.push("unknown retention");
+  // Owner-authorized Safety Retention exception: ONLY for verified Google AI Studio endpoints
+  // serving google/gemma-4-26b-a4b-it:free and google/gemma-4-31b-it:free (authorized 2026-12-05).
+  // No-training requirement remains mandatory. Other OpenRouter candidates remain subject to
+  // existing privacy requirements. Unknown retention is not authorized by a generic expiry date.
+  const isAuthorizedGemma =
+    provider === "openrouter" &&
+    (candidate.id === "google/gemma-4-26b-a4b-it:free" || candidate.id === "google/gemma-4-31b-it:free") &&
+    candidate.training === "not-used" &&
+    candidate.privacyValidThrough &&
+    !privacyApprovalExpired(candidate, now);
+  if (candidate.retentionDays === null && !isAuthorizedGemma) reasons.push("unknown retention");
   if (candidate.blocked) reasons.push(candidate.restrictions);
   if (provider === "opencode") {
     const model = models.find((m) => m.id === candidate.id);

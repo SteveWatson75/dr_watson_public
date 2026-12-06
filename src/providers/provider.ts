@@ -13,7 +13,7 @@ import { budgetLedger, estimatedCost, type BudgetLedger } from "../budget.js";
 import { isProviderFailoverError } from "./failover.js";
 import { modelRoutes, type ModelRoute } from "../routing/provider-chain.js";
 import { estimatedInputTokens, trimHistory, type ExpendableHistory } from "./request-context.js";
-import { productionPrivacyEligibility } from "./model-policy.js";
+import { productionPrivacyEligibility, openRouterProviderPreferences } from "./model-policy.js";
 
 export type ProviderModel = Model;
 export type ModelFactory = (route: ModelRoute) => Promise<Model>;
@@ -169,7 +169,7 @@ export function guardedModel(
         // Skip before reserving budget or constructing a prohibited provider.
         const privacyBlocked = () => {
           if (route.provider !== "opencode") return false;
-          const privacy = productionPrivacyEligibility(settings.model);
+          const privacy = productionPrivacyEligibility("opencode", settings.model);
           if (privacy.eligible) return false;
           reason = `${routeKey} ${privacy.reason}.`;
           warn(`${reason} Trying the next configured route.`);
@@ -178,7 +178,7 @@ export function guardedModel(
         if (privacyBlocked()) continue;
         if (
           route.provider === "opencode" &&
-          !productionPrivacyEligibility(settings.model).reviewed
+          !productionPrivacyEligibility("opencode", settings.model).reviewed
         ) {
           warn(
             `${routeKey} has no reviewed privacy policy; allowing the existing manual-model path, not granting privacy approval.`,
@@ -202,22 +202,7 @@ export function guardedModel(
         // Build OpenRouter provider preferences for privacy enforcement
         const openRouterProviderPrefs: Record<string, unknown> = {};
         if (route.provider === "openrouter") {
-          const isAuthorizedGemma =
-            settings.model === "google/gemma-4-26b-a4b-it:free" ||
-            settings.model === "google/gemma-4-31b-it:free";
-
-          if (isAuthorizedGemma) {
-            // Owner authorized 2026-12-05: Safety Retention acceptable for these verified Google endpoints
-            // No ZDR requirement; restrict to Google AI Studio provider; deny training collection
-            openRouterProviderPrefs.data_collection = "deny";
-            openRouterProviderPrefs.only = ["google-ai-studio"];
-            openRouterProviderPrefs.max_price = { prompt: 0, completion: 0 };
-          } else {
-            // Enforce ZDR for other OpenRouter routes (repository policy requires ZDR)
-            openRouterProviderPrefs.zdr = true;
-            openRouterProviderPrefs.data_collection = "deny";
-            openRouterProviderPrefs.max_price = { prompt: 0, completion: 0 };
-          }
+          Object.assign(openRouterProviderPrefs, openRouterProviderPreferences(settings.model));
         }
 
         let boundedRequest: ModelRequest = {

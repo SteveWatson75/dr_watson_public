@@ -72,7 +72,7 @@ describe("production privacy expiry", () => {
     ).getResponse(request);
     expect(factory).toHaveBeenCalledExactlyOnceWith({ provider: "opencode" });
     expect(reserve).toHaveBeenCalledWith("opencode", "mimo-v2.6-pro", 0);
-    expect(productionPrivacyEligibility("mimo-v2.6-pro")).toEqual({
+    expect(productionPrivacyEligibility("opencode", "mimo-v2.6-pro")).toEqual({
       eligible: true,
       reviewed: true,
     });
@@ -92,7 +92,7 @@ describe("production privacy expiry", () => {
     ).getResponse(request);
     expect(factory).toHaveBeenCalledExactlyOnceWith({ provider: "opencode" });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("has no reviewed privacy policy"));
-    expect(productionPrivacyEligibility("owner-manual-model")).toEqual({
+    expect(productionPrivacyEligibility("opencode", "owner-manual-model")).toEqual({
       eligible: true,
       reviewed: false,
     });
@@ -142,20 +142,20 @@ describe("production privacy expiry", () => {
 
   it("treats DeepSeek's reviewed approval as valid through 2026-11-30 UTC and expired from 2026-12-01", () => {
     expect(
-      productionPrivacyEligibility("deepseek-v4.1-flash", new Date("2026-11-30T23:59:59.999Z")),
+      productionPrivacyEligibility("opencode", "deepseek-v4.1-flash", new Date("2026-11-30T23:59:59.999Z")),
     ).toEqual({ eligible: true, reviewed: true });
     expect(
-      productionPrivacyEligibility("deepseek-v4-pro", new Date("2026-11-30T23:59:59.999Z")),
+      productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-11-30T23:59:59.999Z")),
     ).toEqual({ eligible: true, reviewed: true });
     expect(
-      productionPrivacyEligibility("deepseek-v4.1-flash", new Date("2026-12-01T00:00:00.000Z")),
+      productionPrivacyEligibility("opencode", "deepseek-v4.1-flash", new Date("2026-12-01T00:00:00.000Z")),
     ).toEqual({
       eligible: false,
       reviewed: true,
       reason: "privacy approval expired after 2026-11-30",
     });
     expect(
-      productionPrivacyEligibility("deepseek-v4-pro", new Date("2026-12-01T00:00:00.000Z")),
+      productionPrivacyEligibility("opencode", "deepseek-v4-pro", new Date("2026-12-01T00:00:00.000Z")),
     ).toEqual({
       eligible: false,
       reviewed: true,
